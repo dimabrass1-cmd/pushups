@@ -200,6 +200,253 @@ a=extmap-allow-mixed`)!==-1){let n=t.sdp.split(`
 L `+Math.round(a)+`  R `+Math.round(o)+`
 leg `+be(c)+`  face `+be(i)),!Number.isFinite(c)||c<.1){j(t(`squatCloser`),t(`closerLabel`));return}if(!O){if(a<140||o<140){oe=!1,r(`st`).textContent=t(`straighten`),r(`st`).className=`state`,A(t(`squatStandStraight`),!1);return}k=s,se=c,ce=`standing`,O=!0,u=`up`,ee(`up`),A(t(`squatReady`),!0);return}let l=(s-k)/se;xe(`squat `+ce+`
 L `+Math.round(a)+`  R `+Math.round(o)+`
-drop `+Math.round(l*100)+`%  leg `+be(c));let d=a<158&&o<158,f=a>150&&o>150;if(r(`bar`).style.width=Math.max(0,Math.min(100,l/.14*100))+`%`,ce===`standing`){l<.045&&f&&(k=k*.98+s*.02,se=se*.98+c*.02),d&&l>=.055?(ce=`lowered`,u=`down`,r(`st`).textContent=t(`standUp`),r(`st`).className=`state down`,A(t(`squatGoodUp`),!0)):d?A(t(`squatLower`),!1):l>.025?A(t(`squatLowerHips`),!1):A(t(`squatBothLegs`),!1);return}if(ce===`lowered`){if(f&&l<=.065){ce=`standing`,u=`up`,ee(`up`);let n=performance.now();n-re>=420&&he(n)&&pe(e,`squat`)&&(re=n,A(t(`squatCounted`),!0),Ce())}else!d&&l<.08&&A(t(`squatLowerThenUp`),!1);return}}if(a){ce=`standing`;return}let l=null;if(o){let n=e[E?12:11],r=e[E?24:23],i=e[E?26:25],a=e[E?28:27];l=Math.atan2(Math.abs(n.y-r.y),Math.abs(n.x-r.x))*180/Math.PI;let o=v(r,i,a);if(o<45||o>145){j(t(`situpBendKnees`),t(`bendKneesLabel`));return}}let d=o?l:i===`push`?Se(n):v(...s[E].map(t=>e[t]));if(!Number.isFinite(d)){j(fe(i),t(`notRecognized`));return}let[p,m]=h[i];if(!O){if(!(o?d<=p:d>=m)){oe=!1,r(`st`).textContent=t(`startPos`),r(`st`).className=`state`,A(t(o?`situpStart`:i===`push`?`pushStart`:`genericStart`),!1);return}O=!0,u=o?`down`:`up`,ne=180,te.length=0,f=d,ee(u),A(t(o?`situpReady`:`ready`),!0);return}te.push(d),te.length>5&&te.shift();let _=le(te);f=f===null?_:f*.55+_*.45;let y=o?25:180;if(r(`bar`).style.width=Math.min(100,f/y*100)+`%`,u===`up`)ne=Math.min(ne,f),f<p?ee(`down`):f>m&&(ne>=p&&ne<p+32&&A(t(o?`situpLower`:`moreRange`),!0),ne=180);else if(f>m){let n=performance.now();if(ee(`up`),ne=180,n-re<420)return;if(!he(n)||!pe(e,g())){j(t(`countStopped`));return}re=n,A(t(o?`situpGood`:`posCorrect`),!0),Ce()}}function Te(e){let t=i.videoWidth,n=i.videoHeight;(a.width!==t||a.height!==n)&&(a.width=t,a.height=n),o.clearRect(0,0,t,n);let r=[[11,13],[13,15],[12,14],[14,16],[11,12],[11,23],[12,24],[23,24],[23,25],[24,26],[25,27],[26,28]];o.lineWidth=Math.max(3,t*.005);let s=oe?`#22e66b`:`#ff3b3b`;o.strokeStyle=s,o.lineCap=`round`,o.shadowColor=s,o.shadowBlur=Math.max(4,t*.006);let c=g()===`squat`,l=c?.4:ae,u=c?r.filter(([e,t])=>e>=23&&t>=23):r;for(let[r,i]of u){let a=e[r],s=e[i];(a.visibility??0)<l||(s.visibility??0)<l||(o.beginPath(),o.moveTo(a.x*t,a.y*n),o.lineTo(s.x*t,s.y*n),o.stroke())}o.fillStyle=s;let d=Math.max(4,t*.008);for(let r of c?[23,24,25,26,27,28]:ie){let i=e[r];(i.visibility??0)<l||(o.beginPath(),o.arc(i.x*t,i.y*n,d,0,Math.PI*2),o.fill())}}function Ee(){if(!l||(m=requestAnimationFrame(Ee),i.readyState<2||i.currentTime===p))return;p=i.currentTime;let e=c.detectForVideo(i,performance.now());e.landmarks?.[0]?(we(e.landmarks[0],e.worldLandmarks?.[0]),Te(e.landmarks[0])):(o.clearRect(0,0,a.width,a.height),j(fe(),t(`bodyNotFound`)))}function De(e){let n=e&&e.name;return e?.message===`front-camera-required`?t(`frontCameraOnly`):!window.isSecureContext&&location.hostname!==`localhost`?t(`errHttps`):navigator.mediaDevices?.getUserMedia?n===`NotAllowedError`||n===`SecurityError`?t(`errDenied`):n===`NotFoundError`||n===`DevicesNotFoundError`?t(`errNotFound`):n===`NotReadableError`||n===`TrackStartError`?t(`errBusy`):n===`OverconstrainedError`||n===`ConstraintNotSatisfiedError`?t(`errOverconstrained`):n===`AbortError`?t(`errAbort`):n?t(`errGenericNamed`,{name:n}):t(`errGeneric`):t(`errUnsupported`)}function ke(){return{facingMode:{exact:`user`},frameRate:{ideal:30},resizeMode:{ideal:`none`}}}async function Ae(){try{return await navigator.mediaDevices.getUserMedia({video:ke(),audio:!1})}catch(e){if(e?.name===`OverconstrainedError`||e?.name===`ConstraintNotSatisfiedError`)throw new Error(`front-camera-required`);throw e}}async function je(e){let t=e.getVideoTracks()[0],n=t.getSettings?.()||{};if(n.facingMode&&n.facingMode!==`user`)throw new Error(`front-camera-required`);try{let e=t.getCapabilities?.()||{},r=Number.isFinite(n.zoom)?n.zoom:1;e.zoom&&Number.isFinite(e.zoom.min)&&r>e.zoom.min&&await t.applyConstraints({advanced:[{zoom:e.zoom.min}]})}catch{}}async function Ne(){let e=r(`go`);e.disabled=!0;let n=null,a=`camera`;try{if(!navigator.mediaDevices?.getUserMedia)throw Error(`media-unsupported`);if(!window.isSecureContext&&location.hostname!==`localhost`)throw Error(`secure-context`);if(a=`model`,!c){_(t(`loadingModel`));let{PoseLandmarker:e,FilesetResolver:n}=await kc(async()=>{let{PoseLandmarker:e,FilesetResolver:t}=await Promise.resolve().then(()=>(Dv(),jc));return{PoseLandmarker:e,FilesetResolver:t}},void 0,import.meta.url),r=await n.forVisionTasks(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm`),i=t=>e.createFromOptions(r,{baseOptions:{modelAssetPath:`https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task`,delegate:t},runningMode:`VIDEO`,numPoses:1,minPoseDetectionConfidence:.4,minPosePresenceConfidence:.4,minTrackingConfidence:.4});try{c=await i(`GPU`)}catch{c=await i(`CPU`)}}if(s)return;if(a=`camera`,_(t(`waitingCamera`)),n=await Ae(),s){n.getTracks().forEach(e=>e.stop());return}i.srcObject=n,await i.play(),await je(n),_(``),l=!0,r(`stage`).classList.add(`camera-ready`),r(`n`).textContent=d,ee(`up`),e.textContent=t(`cameraOff`),e.classList.add(`is-on`),p=-1,Ee()}catch(e){n&&n.getTracks().forEach(e=>e.stop()),i.srcObject&&=(i.srcObject.getTracks().forEach(e=>e.stop()),null),console.error(`Camera connection failed:`,e),_(a===`model`?t(`modelFail`):e&&(e.message===`media-unsupported`||e.message===`secure-context`)?De(null):De(e))}finally{e.disabled=!1}}function Pe(){l=!1,m&&cancelAnimationFrame(m),m=0,i.srcObject&&=(i.srcObject.getTracks().forEach(e=>e.stop()),null),o.clearRect(0,0,a.width,a.height),me(),r(`stage`).classList.remove(`camera-ready`),A(``,!1),r(`go`).textContent=t(`cameraOn`),r(`go`).classList.remove(`is-on`),r(`st`).textContent=`—`,r(`st`).className=`state`,_(t(`msgIdle`))}r(`go`).onclick=()=>{l?Pe():(w(),Ne())},r(`soundToggle`).onclick=()=>{b=!b;try{localStorage.setItem(x,b?`1`:`0`)}catch{}S(),b?(w(),T(880,.08)):`speechSynthesis`in window&&window.speechSynthesis.cancel()},S(),r(`rs`).onclick=()=>{if(P&&(P.status===`countdown`||P.status===`active`)){$e(t(`finishRoundFirst`),`wait`);return}d=0,P=null,me(),ue(``),clearInterval(Ke),Ke=null,r(`tm`).textContent=``,r(`tm`).classList.remove(`on`),r(`res`).hidden=!0,Je=!1,r(`race`).disabled=!1,r(`race`).textContent=t(`start`),r(`surrender`).hidden=!0,r(`ex`).disabled=!1,r(`n`).textContent=0,ee(`up`),Qe({t:`n`,n:0}),et(),Ve()},r(`nm`).onchange=()=>{try{localStorage.setItem(`pu_name_v1`,r(`nm`).value.trim())}catch{}Qe({t:`hi`,name:Ze()}),et()};let Fe=`pu_hist_v2`,M=`pu_best_v2`,N=(e=new Date)=>e.getFullYear()+`-`+String(e.getMonth()+1).padStart(2,`0`)+`-`+String(e.getDate()).padStart(2,`0`);function Ie(){try{return JSON.parse(localStorage.getItem(Fe)||`{}`)}catch{return{}}}function Le(){let e=Ie(),t=N();e[t]=e[t]||{push:0,squat:0,situp:0},e[t][g()]++;try{localStorage.setItem(Fe,JSON.stringify(e))}catch{}}function Re(e){let t=t=>{let n=e[N(t)];return n&&(n.push||0)+(n.squat||0)+(n.situp||0)>0},n=new Date;t(n)||n.setDate(n.getDate()-1);let r=0;for(;t(n);)r++,n.setDate(n.getDate()-1);return r}function ze(){try{return JSON.parse(localStorage.getItem(M)||`{}`)}catch{return{}}}function Be(e){try{localStorage.setItem(M,JSON.stringify(e))}catch{}}function Ve(){let e=Ie(),t=e[N()]||{push:0,squat:0,situp:0},n=Re(e),i=ze(),a=g();r(`statToday`).textContent=(t.push||0)+(t.squat||0)+(t.situp||0),r(`statStreak`).textContent=n,r(`statBest`).textContent=i[a]||`—`}r(`ex`).onchange=()=>{P&&(P.status===`countdown`||P.status===`active`)||(r(`rs`).click(),me(),Ve())},Ve();let He=null,Ue=null,We=t(`opponent`),Ge=0,P=null,Ke=null,qe=!1,Je=!1,Ye=!1,Xe=!1,Ze=()=>r(`nm`).value.trim()||t(`me`),Qe=e=>{Ue&&Ue.open&&Ue.send(e)};function $e(e,t=``){r(`netdot`).className=`dot`+(t?` `+t:``),r(`nettxt`).textContent=e}function et(){r(`mn`).textContent=Ze(),r(`mc`).textContent=d,r(`on`).textContent=We,r(`oc`).textContent=Ge;let e=d+Ge;r(`tugme`).style.width=(e?d/e*100:50)+`%`}function tt(e){Ue=e,e.on(`open`,()=>{$e(t(`connected`),`on`),r(`opp`).hidden=!1,r(`race`).disabled=!1,Qe({t:`hi`,name:Ze()}),Qe({t:`n`,n:d})}),e.on(`data`,e=>{s||!e||typeof e!=`object`||(e.t===`hi`&&(We=String(e.name||t(`opponent`)).slice(0,20)),e.t===`n`&&(Ge=Math.max(0,e.n|0)),e.t===`ready`&&(Ye=!0,$e(t(`oppReady`),`wait`),ot()),e.t===`final`&&(Xe=!0,Ge=Math.max(0,e.n|0)),e.t===`surrender`&&(Ge=Math.max(0,e.n|0),P&&(P.status===`countdown`||P.status===`active`)&&st(`surrender`,`opponent`)),e.t===`start`&&(rt[e.ex]&&(r(`ex`).value=e.ex,Ve()),it(),l||$e(t(`roundStartedConnect`),`wait`)),et())}),e.on(`close`,()=>{s||Ue!==e||($e(t(`lostOpp`),``),Je=Ye=!1,r(`opp`).hidden=!0,P&&(P.status===`countdown`||P.status===`active`)&&(st(`stopped`),$e(t(`lostOppStopped`),``)),(!P||P.status===`finished`)&&(r(`race`).disabled=!1,r(`race`).textContent=t(`start`)))}),e.on(`error`,e=>$e(t(`connError`,{e:e?.type||t(`checkInternet`)}),``))}async function nt(e){let n;try{n=(await kc(async()=>{let{Peer:e}=await Promise.resolve().then(()=>(mS(),bx));return{Peer:e}},void 0,import.meta.url)).Peer}catch{$e(t(`peerNotLoaded`),``);return}if(s)return;let i=r(`code`).value.trim().toLowerCase().replace(/[^a-z0-9]/g,``);if(i.length<3){$e(t(`codeMin`));return}let a=`goypadal-`+i;if(He)try{He.destroy()}catch{}Ue=null,qe=e,Je=Ye=!1,e?(He=new n(a),He.on(`connection`,e=>{if(Ue&&Ue.open){e.on(`open`,()=>e.close());return}tt(e)}),He.on(`open`,()=>$e(t(`waitingOpp`),`wait`))):(He=new n,He.on(`open`,()=>{$e(t(`connecting`),`wait`),tt(He.connect(a,{reliable:!0}))})),He.on(`error`,e=>{$e({"unavailable-id":t(`peerUnavailableId`),"peer-unavailable":t(`peerUnavailable`),network:t(`peerNetwork`),"server-error":t(`peerServer`),"socket-error":t(`peerSocket`),"socket-closed":t(`peerSocketClosed`),disconnected:t(`peerDisconnected`),"browser-incompatible":t(`peerBrowser`),webrtc:t(`peerWebrtc`)}[e.type]||t(`peerOther`,{e:e.type||t(`unknownError`)}),``)})}let rt={push:t(`exPush`),squat:t(`exSquat`),situp:t(`exSitup`)};function it(){me(),Je=Ye=!1,Xe=!1,r(`res`).hidden=!0,r(`race`).textContent=t(`preparing`),r(`race`).disabled=!0,r(`surrender`).hidden=!1,r(`surrender`).disabled=!1,r(`ex`).disabled=!0,d=0,Ge=0,f=null,te.length=0,ne=180,ue(``),re=0,r(`n`).textContent=0,ee(`up`),et();let e=performance.now()+5e3;P={start:e,end:e+6e4,ex:g(),status:`countdown`,endReason:null,surrenderedBy:null,shown:!1,started:!1,lastSec:null,lastTenSec:null,overAt:0},clearInterval(Ke),Ke=setInterval(lt,80),lt()}function at(){Qe({t:`start`,ex:g()}),it()}function ot(){Je&&Ye&&qe&&at()}function st(e,n=null){!P||P.status===`finished`||(P.status=`finished`,me(),P.endReason=e,P.surrenderedBy=n,P.overAt=performance.now(),P.shown=!0,clearInterval(Ke),Ke=null,r(`tm`).classList.remove(`on`),r(`surrender`).hidden=!0,r(`race`).disabled=!1,r(`race`).textContent=t(`start`),r(`ex`).disabled=!1,e===`surrender`&&n===`opponent`&&C(t(`sayOppGaveUp`),!0),ut(!!(Ue&&Ue.open)))}function ct(){if(!P||P.status!==`countdown`&&P.status!==`active`)return;let e=!!(Ue&&Ue.open);e&&Qe({t:`surrender`,n:d}),st(e?`surrender`:`stopped`,`me`),C(t(e?`sayYouGaveUp`:`sayStopped`),!0),e||$e(t(`soloStopped`),``)}function lt(){if(!P)return;let e=performance.now(),n=r(`tm`);if(P.status!==`finished`&&e<P.start){P.status=`countdown`;let i=Math.ceil((P.start-e)/1e3);n.textContent=i,r(`race`).textContent=t(`startIn`,{s:i}),n.classList.add(`on`),P.lastSec!==i&&(P.lastSec=i,i<=3&&(T(620,.08),C(i,!0)))}else if(P.status!==`finished`&&e<P.end){P.status=`active`,P.started||(P.started=!0,T(1100,.35),C(t(`sayStart`),!0)),r(`race`).textContent=t(`roundOn`);let i=Math.ceil((P.end-e)/1e3);n.textContent=i,n.classList.add(`on`),i<=10&&i>0&&P.lastTenSec!==i&&(P.lastTenSec=i,C(i,!0))}else P.status!==`finished`&&(P.status=`finished`,me(),P.endReason=`time`,P.overAt=e,r(`surrender`).hidden=!0,r(`race`).textContent=t(`roundOver`),r(`race`).disabled=!0,r(`ex`).disabled=!1,n.textContent=`0`,n.classList.add(`on`),T(1100,.5),C(t(`sayTimeUp`),!0),Qe({t:`final`,n:d}));if(P.status===`finished`&&P.endReason===`time`){let t=!!(Ue&&Ue.open);!P.shown&&(!t||Xe||e>P.overAt+1800)&&(P.shown=!0,clearInterval(Ke),Ke=null,ut(t))}}function ut(e){if(!P)return;let n=P.ex,i=ze(),a=d,o=Ge,s,c,l;P.endReason===`surrender`?(P.surrenderedBy===`me`?(s=t(`youGaveUp`),c=`lose`,l=t(e?`oppWinsBySurrender`:`stoppedEarly`)):(s=t(`victoryExcl`),c=`win`,l=t(`oppGaveUpWin`)),l+=` · `+rt[n]):P.endReason===`stopped`?(s=t(`roundStopped`),c=``,l=rt[n]+` · `+t(`earlyFinish`)):(e?a>o?(s=t(`win`),c=`win`):a<o?(s=t(`loss`),c=`lose`):(s=t(`draw`),c=`draw`):(s=t(`done`),c=``),l=rt[n]+` · `+t(`sec60`)),a>(i[n]||0)&&P.endReason!==`surrender`&&P.endReason!==`stopped`?(l+=` · `+t(`newRecord`),i[n]=a,Be(i)):i[n]&&P.endReason!==`surrender`&&P.endReason!==`stopped`&&(l+=` · `+t(`record`,{n:i[n]})),r(`rt`).textContent=s,r(`rt`).className=c,r(`rn1`).textContent=Ze(),r(`rc1`).textContent=a,r(`side2`).hidden=!e,r(`rn2`).textContent=We,r(`rc2`).textContent=o,r(`rb`).textContent=l,r(`res`).hidden=!1,r(`tm`).classList.remove(`on`),r(`race`).disabled=!1,r(`race`).textContent=t(`start`),r(`surrender`).hidden=!0,r(`ex`).disabled=!1,Ve()}r(`mk`).onclick=()=>nt(!0),r(`jn`).onclick=()=>nt(!1),r(`race`).onclick=()=>{if(!l){$e(t(`connectCameraFirst`),`wait`);return}if(!(P&&P.status!==`finished`)){if(!(Ue&&Ue.open)){at();return}Je=!0,r(`race`).textContent=t(`waitingOpp`),r(`race`).disabled=!0,Qe({t:`ready`}),ot()}},r(`surrender`).onclick=ct;function dt(){r(`res`).hidden=!0,P=null,r(`tm`).textContent=``,r(`tm`).classList.remove(`on`),r(`race`).disabled=!1,r(`race`).textContent=t(`start`),r(`surrender`).hidden=!0,r(`ex`).disabled=!1}r(`again`).onclick=()=>{dt(),r(`race`).click()},r(`close`).onclick=dt;try{n.name||(r(`nm`).value=localStorage.getItem(`pu_name_v1`)||``)}catch{}n.ex&&rt[n.ex]&&(r(`ex`).value=n.ex,Ve()),n.name&&(r(`nm`).value=n.name),n.room&&(r(`code`).value=n.room,r(`duelBox`).open=!0,et(),nt(!!n.host));let ft=()=>{document.hidden&&y?.state===`running`?y.suspend():y?.state===`suspended`&&y.resume()};return document.addEventListener(`visibilitychange`,ft),()=>{s=!0,document.removeEventListener(`visibilitychange`,ft),clearInterval(Ke),Pe();try{`speechSynthesis`in window&&window.speechSynthesis.cancel()}catch{}try{He?.destroy()}catch{}try{c?.close?.()}catch{}try{y?.close?.()}catch{}}}var _S=o((()=>{Ac()}));Ac();function vS(e){let[t]=ao(),n=(0,M.useRef)(null),{ex:r,room:i,host:a,name:o}=e;(0,M.useEffect)(()=>{let e=n.current;if(!e||!t)return;let s=qa(t);e.innerHTML=Tc(s);let c,l=!1;return kc(async()=>{let{mountTrainer:e}=await Promise.resolve().then(()=>(_S(),hS));return{mountTrainer:e}},void 0,import.meta.url).then(({mountTrainer:t})=>{l||(c=t(e,s,{ex:r,room:i,host:a,name:o}))}),()=>{l=!0,c?.(),e.innerHTML=``}},[t,r,i,a,o]);let s=qa(t??`ru`);return(0,N.jsxs)(`div`,{className:`trainer`,children:[(0,N.jsxs)(`div`,{className:`trainer-top`,children:[(0,N.jsx)(Vi,{to:i?`/duel`:`/`,className:`trainer-close`,"aria-label":s(`back`),children:(0,N.jsx)(za,{})}),(0,N.jsx)(`span`,{className:`trainer-title`,children:s(i?`duelTitle`:`trainTitle`)}),(0,N.jsx)(`span`,{className:`trainer-close-spacer`})]}),(0,N.jsx)(`div`,{ref:n,className:`trainer-host`})]})}var yS=Ji(`/train`)({validateSearch:e=>{let t={};return typeof e.ex==`string`&&Xa.includes(e.ex)&&(t.ex=e.ex),typeof e.room==`string`&&e.room&&(t.room=e.room.slice(0,20)),(e.host===!0||e.host===`true`||e.host===`1`)&&(t.host=!0),typeof e.name==`string`&&e.name&&(t.name=e.name.slice(0,20)),t},head:()=>({meta:[{title:`Workout · Гойская падаль соревнуется`},{name:`description`,content:`Turn on your camera and let it count your push-ups, squats or crunches.`},{property:`og:title`,content:`Camera-counted workout`},{property:`og:description`,content:`Your camera counts every rep.`},{property:`og:type`,content:`website`},{name:`twitter:card`,content:`summary`}]}),component:bS});function bS(){let e=yS.useSearch();return(0,N.jsx)(vS,{...e})}var xS={IndexRoute:cc.update({id:`/`,path:`/`,getParentRoute:()=>xa}),DuelRoute:dc.update({id:`/duel`,path:`/duel`,getParentRoute:()=>xa}),PrivacyRoute:yc.update({id:`/privacy`,path:`/privacy`,getParentRoute:()=>xa}),ProfileRoute:bc.update({id:`/profile`,path:`/profile`,getParentRoute:()=>xa}),TermsRoute:wc.update({id:`/terms`,path:`/terms`,getParentRoute:()=>xa}),TrainRoute:yS.update({id:`/train`,path:`/train`,getParentRoute:()=>xa})},SS=ua({routeTree:xa._addFileChildren(xS)._addFileTypes(),history:xn(),context:{queryClient:new je}});(0,ya.createRoot)(document.getElementById(`app`)).render((0,N.jsx)(pa,{router:SS}));</script>
+drop `+Math.round(l*100)+`%  leg `+be(c));let d=a<158&&o<158,f=a>150&&o>150;if(r(`bar`).style.width=Math.max(0,Math.min(100,l/.14*100))+`%`,ce===`standing`){l<.045&&f&&(k=k*.98+s*.02,se=se*.98+c*.02),d&&l>=.055?(ce=`lowered`,u=`down`,r(`st`).textContent=t(`standUp`),r(`st`).className=`state down`,A(t(`squatGoodUp`),!0)):d?A(t(`squatLower`),!1):l>.025?A(t(`squatLowerHips`),!1):A(t(`squatBothLegs`),!1);return}if(ce===`lowered`){if(f&&l<=.065){ce=`standing`,u=`up`,ee(`up`);let n=performance.now();n-re>=420&&he(n)&&pe(e,`squat`)&&(re=n,A(t(`squatCounted`),!0),Ce())}else!d&&l<.08&&A(t(`squatLowerThenUp`),!1);return}}if(a){ce=`standing`;return}let l=null;if(o){let n=e[E?12:11],r=e[E?24:23],i=e[E?26:25],a=e[E?28:27];l=Math.atan2(Math.abs(n.y-r.y),Math.abs(n.x-r.x))*180/Math.PI;let o=v(r,i,a);if(o<45||o>145){j(t(`situpBendKnees`),t(`bendKneesLabel`));return}}let d=o?l:i===`push`?Se(n):v(...s[E].map(t=>e[t]));if(!Number.isFinite(d)){j(fe(i),t(`notRecognized`));return}let[p,m]=h[i];if(!O){if(!(o?d<=p:d>=m)){oe=!1,r(`st`).textContent=t(`startPos`),r(`st`).className=`state`,A(t(o?`situpStart`:i===`push`?`pushStart`:`genericStart`),!1);return}O=!0,u=o?`down`:`up`,ne=180,te.length=0,f=d,ee(u),A(t(o?`situpReady`:`ready`),!0);return}te.push(d),te.length>5&&te.shift();let _=le(te);f=f===null?_:f*.55+_*.45;let y=o?25:180;if(r(`bar`).style.width=Math.min(100,f/y*100)+`%`,u===`up`)ne=Math.min(ne,f),f<p?ee(`down`):f>m&&(ne>=p&&ne<p+32&&A(t(o?`situpLower`:`moreRange`),!0),ne=180);else if(f>m){let n=performance.now();if(ee(`up`),ne=180,n-re<420)return;if(!he(n)||!pe(e,g())){j(t(`countStopped`));return}re=n,A(t(o?`situpGood`:`posCorrect`),!0),Ce()}}function Te(e){let t=i.videoWidth,n=i.videoHeight;(a.width!==t||a.height!==n)&&(a.width=t,a.height=n),o.clearRect(0,0,t,n);let r=[[11,13],[13,15],[12,14],[14,16],[11,12],[11,23],[12,24],[23,24],[23,25],[24,26],[25,27],[26,28]];o.lineWidth=Math.max(3,t*.005);let s=oe?`#22e66b`:`#ff3b3b`;o.strokeStyle=s,o.lineCap=`round`,o.shadowColor=s,o.shadowBlur=Math.max(4,t*.006);let c=g()===`squat`,l=c?.4:ae,u=c?r.filter(([e,t])=>e>=23&&t>=23):r;for(let[r,i]of u){let a=e[r],s=e[i];(a.visibility??0)<l||(s.visibility??0)<l||(o.beginPath(),o.moveTo(a.x*t,a.y*n),o.lineTo(s.x*t,s.y*n),o.stroke())}o.fillStyle=s;let d=Math.max(4,t*.008);for(let r of c?[23,24,25,26,27,28]:ie){let i=e[r];(i.visibility??0)<l||(o.beginPath(),o.arc(i.x*t,i.y*n,d,0,Math.PI*2),o.fill())}}function Ee(){if(!l||(m=requestAnimationFrame(Ee),i.readyState<2||i.currentTime===p))return;p=i.currentTime;let e=c.detectForVideo(i,performance.now());e.landmarks?.[0]?(we(e.landmarks[0],e.worldLandmarks?.[0]),Te(e.landmarks[0])):(o.clearRect(0,0,a.width,a.height),j(fe(),t(`bodyNotFound`)))}function De(e){let n=e&&e.name;return e?.message===`front-camera-required`?t(`frontCameraOnly`):!window.isSecureContext&&location.hostname!==`localhost`?t(`errHttps`):navigator.mediaDevices?.getUserMedia?n===`NotAllowedError`||n===`SecurityError`?t(`errDenied`):n===`NotFoundError`||n===`DevicesNotFoundError`?t(`errNotFound`):n===`NotReadableError`||n===`TrackStartError`?t(`errBusy`):n===`OverconstrainedError`||n===`ConstraintNotSatisfiedError`?t(`errOverconstrained`):n===`AbortError`?t(`errAbort`):n?t(`errGenericNamed`,{name:n}):t(`errGeneric`):t(`errUnsupported`)}function ke(){return{facingMode:{exact:`user`},frameRate:{ideal:30},resizeMode:{ideal:`none`}}}async function Ae(){try{return await navigator.mediaDevices.getUserMedia({video:ke(),audio:!1})}catch(e){if(e?.name===`OverconstrainedError`||e?.name===`ConstraintNotSatisfiedError`)throw new Error(`front-camera-required`);throw e}}async function je(e){let t=e.getVideoTracks()[0],n=t.getSettings?.()||{};if(n.facingMode&&n.facingMode!==`user`)throw new Error(`front-camera-required`);try{let e=t.getCapabilities?.()||{},r=Number.isFinite(n.zoom)?n.zoom:1;e.zoom&&Number.isFinite(e.zoom.min)&&r>e.zoom.min&&await t.applyConstraints({advanced:[{zoom:e.zoom.min}]})}catch{}}async function Ne(){let e=r(`go`);e.disabled=!0;let n=null,a=`camera`;try{if(!navigator.mediaDevices?.getUserMedia)throw Error(`media-unsupported`);if(!window.isSecureContext&&location.hostname!==`localhost`)throw Error(`secure-context`);if(a=`model`,!c){_(t(`loadingModel`));let{PoseLandmarker:e,FilesetResolver:n}=await kc(async()=>{let{PoseLandmarker:e,FilesetResolver:t}=await Promise.resolve().then(()=>(Dv(),jc));return{PoseLandmarker:e,FilesetResolver:t}},void 0,import.meta.url),r=await n.forVisionTasks(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm`),i=t=>e.createFromOptions(r,{baseOptions:{modelAssetPath:`https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task`,delegate:t},runningMode:`VIDEO`,numPoses:1,minPoseDetectionConfidence:.4,minPosePresenceConfidence:.4,minTrackingConfidence:.4});try{c=await i(`GPU`)}catch{c=await i(`CPU`)}}if(s)return;if(a=`camera`,_(t(`waitingCamera`)),n=await Ae(),s){n.getTracks().forEach(e=>e.stop());return}i.srcObject=n,await i.play(),await je(n),_(``),l=!0,r(`stage`).classList.add(`camera-ready`),r(`n`).textContent=d,ee(`up`),e.textContent=t(`cameraOff`),e.classList.add(`is-on`),p=-1,Ee()}catch(e){n&&n.getTracks().forEach(e=>e.stop()),i.srcObject&&=(i.srcObject.getTracks().forEach(e=>e.stop()),null),console.error(`Camera connection failed:`,e),_(a===`model`?t(`modelFail`):e&&(e.message===`media-unsupported`||e.message===`secure-context`)?De(null):De(e))}finally{e.disabled=!1}}function Pe(){l=!1,m&&cancelAnimationFrame(m),m=0,i.srcObject&&=(i.srcObject.getTracks().forEach(e=>e.stop()),null),o.clearRect(0,0,a.width,a.height),me(),r(`stage`).classList.remove(`camera-ready`),A(``,!1),r(`go`).textContent=t(`cameraOn`),r(`go`).classList.remove(`is-on`),r(`st`).textContent=`—`,r(`st`).className=`state`,_(t(`msgIdle`))}r(`go`).onclick=()=>{l?Pe():(w(),Ne())},r(`soundToggle`).onclick=()=>{b=!b;try{localStorage.setItem(x,b?`1`:`0`)}catch{}S(),b?(w(),T(880,.08)):`speechSynthesis`in window&&window.speechSynthesis.cancel()},S(),r(`rs`).onclick=()=>{if(P&&(P.status===`countdown`||P.status===`active`)){$e(t(`finishRoundFirst`),`wait`);return}d=0,P=null,me(),ue(``),clearInterval(Ke),Ke=null,r(`tm`).textContent=``,r(`tm`).classList.remove(`on`),r(`res`).hidden=!0,Je=!1,r(`race`).disabled=!1,r(`race`).textContent=t(`start`),r(`surrender`).hidden=!0,r(`ex`).disabled=!1,r(`n`).textContent=0,ee(`up`),Qe({t:`n`,n:0}),et(),Ve()},r(`nm`).onchange=()=>{try{localStorage.setItem(`pu_name_v1`,r(`nm`).value.trim())}catch{}Qe({t:`hi`,name:Ze()}),et()};let Fe=`pu_hist_v2`,M=`pu_best_v2`,N=(e=new Date)=>e.getFullYear()+`-`+String(e.getMonth()+1).padStart(2,`0`)+`-`+String(e.getDate()).padStart(2,`0`);function Ie(){try{return JSON.parse(localStorage.getItem(Fe)||`{}`)}catch{return{}}}function Le(){let e=Ie(),t=N();e[t]=e[t]||{push:0,squat:0,situp:0},e[t][g()]++;try{localStorage.setItem(Fe,JSON.stringify(e))}catch{}}function Re(e){let t=t=>{let n=e[N(t)];return n&&(n.push||0)+(n.squat||0)+(n.situp||0)>0},n=new Date;t(n)||n.setDate(n.getDate()-1);let r=0;for(;t(n);)r++,n.setDate(n.getDate()-1);return r}function ze(){try{return JSON.parse(localStorage.getItem(M)||`{}`)}catch{return{}}}function Be(e){try{localStorage.setItem(M,JSON.stringify(e))}catch{}}function Ve(){let e=Ie(),t=e[N()]||{push:0,squat:0,situp:0},n=Re(e),i=ze(),a=g();r(`statToday`).textContent=(t.push||0)+(t.squat||0)+(t.situp||0),r(`statStreak`).textContent=n,r(`statBest`).textContent=i[a]||`—`}r(`ex`).onchange=()=>{P&&(P.status===`countdown`||P.status===`active`)||(r(`rs`).click(),me(),Ve())},Ve();let He=null,Ue=null,We=t(`opponent`),Ge=0,P=null,Ke=null,qe=!1,Je=!1,Ye=!1,Xe=!1,Ze=()=>r(`nm`).value.trim()||t(`me`),Qe=e=>{Ue&&Ue.open&&Ue.send(e)};function $e(e,t=``){r(`netdot`).className=`dot`+(t?` `+t:``),r(`nettxt`).textContent=e}function et(){r(`mn`).textContent=Ze(),r(`mc`).textContent=d,r(`on`).textContent=We,r(`oc`).textContent=Ge;let e=d+Ge;r(`tugme`).style.width=(e?d/e*100:50)+`%`}function tt(e){Ue=e,e.on(`open`,()=>{$e(t(`connected`),`on`),r(`opp`).hidden=!1,r(`race`).disabled=!1,Qe({t:`hi`,name:Ze()}),Qe({t:`n`,n:d})}),e.on(`data`,e=>{s||!e||typeof e!=`object`||(e.t===`hi`&&(We=String(e.name||t(`opponent`)).slice(0,20)),e.t===`n`&&(Ge=Math.max(0,e.n|0)),e.t===`ready`&&(Ye=!0,$e(t(`oppReady`),`wait`),ot()),e.t===`final`&&(Xe=!0,Ge=Math.max(0,e.n|0)),e.t===`surrender`&&(Ge=Math.max(0,e.n|0),P&&(P.status===`countdown`||P.status===`active`)&&st(`surrender`,`opponent`)),e.t===`start`&&(rt[e.ex]&&(r(`ex`).value=e.ex,Ve()),it(),l||$e(t(`roundStartedConnect`),`wait`)),et())}),e.on(`close`,()=>{s||Ue!==e||($e(t(`lostOpp`),``),Je=Ye=!1,r(`opp`).hidden=!0,P&&(P.status===`countdown`||P.status===`active`)&&(st(`stopped`),$e(t(`lostOppStopped`),``)),(!P||P.status===`finished`)&&(r(`race`).disabled=!1,r(`race`).textContent=t(`start`)))}),e.on(`error`,e=>$e(t(`connError`,{e:e?.type||t(`checkInternet`)}),``))}async function nt(e){let n;try{n=(await kc(async()=>{let{Peer:e}=await Promise.resolve().then(()=>(mS(),bx));return{Peer:e}},void 0,import.meta.url)).Peer}catch{$e(t(`peerNotLoaded`),``);return}if(s)return;let i=r(`code`).value.trim().toLowerCase().replace(/[^a-z0-9]/g,``);if(i.length<3){$e(t(`codeMin`));return}let a=`goypadal-`+i;if(He)try{He.destroy()}catch{}Ue=null,qe=e,Je=Ye=!1,e?(He=new n(a),He.on(`connection`,e=>{if(Ue&&Ue.open){e.on(`open`,()=>e.close());return}tt(e)}),He.on(`open`,()=>$e(t(`waitingOpp`),`wait`))):(He=new n,He.on(`open`,()=>{$e(t(`connecting`),`wait`),tt(He.connect(a,{reliable:!0}))})),He.on(`error`,e=>{$e({"unavailable-id":t(`peerUnavailableId`),"peer-unavailable":t(`peerUnavailable`),network:t(`peerNetwork`),"server-error":t(`peerServer`),"socket-error":t(`peerSocket`),"socket-closed":t(`peerSocketClosed`),disconnected:t(`peerDisconnected`),"browser-incompatible":t(`peerBrowser`),webrtc:t(`peerWebrtc`)}[e.type]||t(`peerOther`,{e:e.type||t(`unknownError`)}),``)})}let rt={push:t(`exPush`),squat:t(`exSquat`),situp:t(`exSitup`)};function it(){me(),Je=Ye=!1,Xe=!1,r(`res`).hidden=!0,r(`race`).textContent=t(`preparing`),r(`race`).disabled=!0,r(`surrender`).hidden=!1,r(`surrender`).disabled=!1,r(`ex`).disabled=!0,d=0,Ge=0,f=null,te.length=0,ne=180,ue(``),re=0,r(`n`).textContent=0,ee(`up`),et();let e=performance.now()+5e3;P={start:e,end:e+6e4,ex:g(),status:`countdown`,endReason:null,surrenderedBy:null,shown:!1,started:!1,lastSec:null,lastTenSec:null,overAt:0},clearInterval(Ke),Ke=setInterval(lt,80),lt()}function at(){Qe({t:`start`,ex:g()}),it()}function ot(){Je&&Ye&&qe&&at()}function st(e,n=null){!P||P.status===`finished`||(P.status=`finished`,me(),P.endReason=e,P.surrenderedBy=n,P.overAt=performance.now(),P.shown=!0,clearInterval(Ke),Ke=null,r(`tm`).classList.remove(`on`),r(`surrender`).hidden=!0,r(`race`).disabled=!1,r(`race`).textContent=t(`start`),r(`ex`).disabled=!1,e===`surrender`&&n===`opponent`&&C(t(`sayOppGaveUp`),!0),ut(!!(Ue&&Ue.open)))}function ct(){if(!P||P.status!==`countdown`&&P.status!==`active`)return;let e=!!(Ue&&Ue.open);e&&Qe({t:`surrender`,n:d}),st(e?`surrender`:`stopped`,`me`),C(t(e?`sayYouGaveUp`:`sayStopped`),!0),e||$e(t(`soloStopped`),``)}function lt(){if(!P)return;let e=performance.now(),n=r(`tm`);if(P.status!==`finished`&&e<P.start){P.status=`countdown`;let i=Math.ceil((P.start-e)/1e3);n.textContent=i,r(`race`).textContent=t(`startIn`,{s:i}),n.classList.add(`on`),P.lastSec!==i&&(P.lastSec=i,i<=3&&(T(620,.08),C(i,!0)))}else if(P.status!==`finished`&&e<P.end){P.status=`active`,P.started||(P.started=!0,T(1100,.35),C(t(`sayStart`),!0)),r(`race`).textContent=t(`roundOn`);let i=Math.ceil((P.end-e)/1e3);n.textContent=i,n.classList.add(`on`),i<=10&&i>0&&P.lastTenSec!==i&&(P.lastTenSec=i,C(i,!0))}else P.status!==`finished`&&(P.status=`finished`,me(),P.endReason=`time`,P.overAt=e,r(`surrender`).hidden=!0,r(`race`).textContent=t(`roundOver`),r(`race`).disabled=!0,r(`ex`).disabled=!1,n.textContent=`0`,n.classList.add(`on`),T(1100,.5),C(t(`sayTimeUp`),!0),Qe({t:`final`,n:d}));if(P.status===`finished`&&P.endReason===`time`){let t=!!(Ue&&Ue.open);!P.shown&&(!t||Xe||e>P.overAt+1800)&&(P.shown=!0,clearInterval(Ke),Ke=null,ut(t))}}function ut(e){if(!P)return;let n=P.ex,i=ze(),a=d,o=Ge,s,c,l;P.endReason===`surrender`?(P.surrenderedBy===`me`?(s=t(`youGaveUp`),c=`lose`,l=t(e?`oppWinsBySurrender`:`stoppedEarly`)):(s=t(`victoryExcl`),c=`win`,l=t(`oppGaveUpWin`)),l+=` · `+rt[n]):P.endReason===`stopped`?(s=t(`roundStopped`),c=``,l=rt[n]+` · `+t(`earlyFinish`)):(e?a>o?(s=t(`win`),c=`win`):a<o?(s=t(`loss`),c=`lose`):(s=t(`draw`),c=`draw`):(s=t(`done`),c=``),l=rt[n]+` · `+t(`sec60`)),a>(i[n]||0)&&P.endReason!==`surrender`&&P.endReason!==`stopped`?(l+=` · `+t(`newRecord`),i[n]=a,Be(i)):i[n]&&P.endReason!==`surrender`&&P.endReason!==`stopped`&&(l+=` · `+t(`record`,{n:i[n]})),r(`rt`).textContent=s,r(`rt`).className=c,r(`rn1`).textContent=Ze(),r(`rc1`).textContent=a,r(`side2`).hidden=!e,r(`rn2`).textContent=We,r(`rc2`).textContent=o,r(`rb`).textContent=l,r(`res`).hidden=!1,r(`tm`).classList.remove(`on`),r(`race`).disabled=!1,r(`race`).textContent=t(`start`),r(`surrender`).hidden=!0,r(`ex`).disabled=!1,Ve()}r(`mk`).onclick=()=>nt(!0),r(`jn`).onclick=()=>nt(!1),r(`race`).onclick=()=>{if(!l){$e(t(`connectCameraFirst`),`wait`);return}if(!(P&&P.status!==`finished`)){if(!(Ue&&Ue.open)){at();return}Je=!0,r(`race`).textContent=t(`waitingOpp`),r(`race`).disabled=!0,Qe({t:`ready`}),ot()}},r(`surrender`).onclick=ct;function dt(){r(`res`).hidden=!0,P=null,r(`tm`).textContent=``,r(`tm`).classList.remove(`on`),r(`race`).disabled=!1,r(`race`).textContent=t(`start`),r(`surrender`).hidden=!0,r(`ex`).disabled=!1}r(`again`).onclick=()=>{dt(),r(`race`).click()},r(`close`).onclick=dt;try{n.name||(r(`nm`).value=localStorage.getItem(`pu_name_v1`)||``)}catch{}n.ex&&rt[n.ex]&&(r(`ex`).value=n.ex,Ve()),n.name&&(r(`nm`).value=n.name),n.room&&(r(`code`).value=n.room,r(`duelBox`).open=!0,et(),nt(!!n.host));let ft=()=>{document.hidden&&y?.state===`running`?y.suspend():y?.state===`suspended`&&y.resume()};return document.addEventListener(`visibilitychange`,ft),()=>{s=!0,document.removeEventListener(`visibilitychange`,ft),clearInterval(Ke),Pe();try{`speechSynthesis`in window&&window.speechSynthesis.cancel()}catch{}try{He?.destroy()}catch{}try{c?.close?.()}catch{}try{y?.close?.()}catch{}}}var _S=o((()=>{Ac()}));Ac();function vS(e){let[t]=ao(),n=(0,M.useRef)(null),{ex:r,room:i,host:a,name:o}=e;(0,M.useEffect)(()=>{let e=n.current;if(!e||!t)return;let s=qa(t);e.innerHTML=Tc(s);let c,l=!1;return kc(async()=>{let{mountTrainer:e}=await Promise.resolve().then(()=>(_S(),hS));return{mountTrainer:e}},void 0,import.meta.url).then(({mountTrainer:t})=>{l||(c=t(e,s,{ex:r,room:i,host:a,name:o}))}),()=>{l=!0,c?.(),e.innerHTML=``}},[t,r,i,a,o]);let s=qa(t??`ru`);return(0,N.jsxs)(`div`,{className:`trainer`,children:[(0,N.jsxs)(`div`,{className:`trainer-top`,children:[(0,N.jsx)(Vi,{to:i?`/duel`:`/`,className:`trainer-close`,"aria-label":s(`back`),children:(0,N.jsx)(za,{})}),(0,N.jsx)(`span`,{className:`trainer-title`,children:s(i?`duelTitle`:`trainTitle`)}),(0,N.jsx)(`span`,{className:`trainer-close-spacer`})]}),(0,N.jsx)(`div`,{ref:n,className:`trainer-host`})]})}var yS=Ji(`/train`)({validateSearch:e=>{let t={};return typeof e.ex==`string`&&Xa.includes(e.ex)&&(t.ex=e.ex),typeof e.room==`string`&&e.room&&(t.room=e.room.slice(0,20)),(e.host===!0||e.host===`true`||e.host===`1`)&&(t.host=!0),typeof e.name==`string`&&e.name&&(t.name=e.name.slice(0,20)),t},head:()=>({meta:[{title:`Workout · Гойская падаль соревнуется`},{name:`description`,content:`Turn on your camera and let it count your push-ups, squats or crunches.`},{property:`og:title`,content:`Camera-counted workout`},{property:`og:description`,content:`Your camera counts every rep.`},{property:`og:type`,content:`website`},{name:`twitter:card`,content:`summary`}]}),component:bS});function bS(){let e=yS.useSearch();return(0,N.jsx)(vS,{...e})}var xS={IndexRoute:cc.update({id:`/`,path:`/`,getParentRoute:()=>xa}),DuelRoute:dc.update({id:`/duel`,path:`/duel`,getParentRoute:()=>xa}),PrivacyRoute:yc.update({id:`/privacy`,path:`/privacy`,getParentRoute:()=>xa}),ProfileRoute:bc.update({id:`/profile`,path:`/profile`,getParentRoute:()=>xa}),TermsRoute:wc.update({id:`/terms`,path:`/terms`,getParentRoute:()=>xa}),TrainRoute:yS.update({id:`/train`,path:`/train`,getParentRoute:()=>xa})},SS=ua({routeTree:xa._addFileChildren(xS)._addFileTypes(),history:xn(),context:{queryClient:new je}});(0,ya.createRoot)(document.getElementById(`app`)).render((0,N.jsx)(pa,{router:SS}));<style>
+#supabase-overlay{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.75);display:flex;align-items:center;justify-content:center;font-family:Nunito,system-ui,sans-serif}
+#supabase-overlay.hidden{display:none}
+#supabase-overlay .card{background:#0b0e18;border:1px solid #334155;border-radius:20px;padding:32px 28px;width:min(420px,92vw);color:#fff;box-shadow:0 20px 60px #000a}
+#supabase-overlay h2{margin:0 0 20px;font:800 24px/1.2 Rubik,Nunito,sans-serif;letter-spacing:-.02em}
+#supabase-overlay .tab{display:flex;gap:8px;margin-bottom:18px;border-bottom:1px solid #334155;padding-bottom:10px}
+#supabase-overlay .tab button{background:transparent;border:none;color:#94a3b8;padding:8px 14px;font:700 14px Nunito,cursor:pointer;border-bottom:2px solid transparent}
+#supabase-overlay .tab button.active{color:#60a5fa;border-bottom-color:#60a5fa}
+#supabase-overlay input{width:100%;background:#080c12;border:1px solid #334155;border-radius:12px;padding:12px 14px;color:#fff;margin-bottom:12px;font:inherit;font-size:14px;box-sizing:border-box}
+#supabase-overlay input::placeholder{color:#64748b}
+#supabase-overlay button.btn{width:100%;background:#60a5fa;border:none;border-radius:12px;padding:12px;color:#fff;font:800 15px Nunito,cursor:pointer;margin-top:6px}
+#supabase-overlay button.btn:disabled{opacity:.5;cursor:not-allowed}
+#supabase-overlay .err{color:#f87171;font-size:12px;margin-bottom:10px;min-height:16px}
+#supabase-overlay .footer{margin-top:18px;font-size:13px;color:#94a3b8;text-align:center}
+#supabase-overlay .footer a{color:#60a5fa;text-decoration:none}
+#supabase-panel{position:fixed;top:12px;right:12px;z-index:1000;width:min(340px,92vw);font-family:Nunito,system-ui,sans-serif;color:#fff}
+#supabase-panel.hidden{display:none}
+#supabase-panel .card{background:#0b0e18;border:1px solid #334155;border-radius:16px;padding:16px;box-shadow:0 20px 60px #000a}
+#supabase-panel .user-row{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+#supabase-panel .avatar{width:40px;height:40px;border-radius:50%;background:#334155;display:grid;place-items:center;font-weight:800;font-size:16px}
+#supabase-panel .user-info .name{font:800 15px/1 Rubik,Nunito,sans-serif}
+#supabase-panel .user-info .elo{font:700 13px Nunito;color:#60a5fa}
+#supabase-panel .user-info .meta{font-size:11px;color:#94a3b8;margin-top:2px}
+#supabase-panel button.btn{width:100%;background:#60a5fa;border:none;border-radius:10px;padding:10px;color:#fff;font:800 14px Nunito,cursor:pointer;margin:8px 0 0}
+#supabase-panel button.btn.secondary{background:transparent;border:1px solid #334155}
+#supabase-panel button.btn.danger{background:#ef4444}
+#supabase-panel .err{color:#f87171;font-size:12px;margin:8px 0 0;min-height:16px}
+#supabase-panel .muted{font-size:12px;color:#94a3b8;margin-top:8px}
+</style>
+
+<div id="supabase-overlay">
+  <div class="card">
+    <h2>Гойская падаль</h2>
+    <div class="tab"><button class="active" id="sb-tab-signin">Вход</button><button id="sb-tab-signup">Регистрация</button></div>
+    <div id="sb-error" class="err"></div>
+    <form id="sb-form-signin">
+      <input id="sb-email" type="email" placeholder="Email" required autocomplete="email">
+      <input id="sb-password" type="password" placeholder="Пароль" required autocomplete="current-password">
+      <button class="btn" type="submit">Войти</button>
+    </form>
+    <form id="sb-form-signup" style="display:none">
+      <input id="sb-new-email" type="email" placeholder="Email" required autocomplete="email">
+      <input id="sb-new-username" type="text" placeholder="Имя пользователя" required>
+      <input id="sb-new-password" type="password" placeholder="Пароль" required autocomplete="new-password">
+      <button class="btn" type="submit">Создать аккаунт</button>
+    </form>
+    <div class="footer">Нет аккаунта? <button type="button" id="sb-to-signup" style="background:none;border:none;color:#60a5fa;cursor:pointer;font:800 13px Nunito">Зарегистрироваться</button></div>
+  </div>
+</div>
+
+<div id="supabase-panel">
+  <div class="card">
+    <div class="user-row"><div class="avatar" id="sb-avatar">U</div><div class="user-info"><div class="name" id="sb-name">Игрок</div><div class="elo" id="sb-elo">ELO 1000</div><div class="meta" id="sb-meta">0 игр · 0 побед</div></div></div>
+    <button class="btn secondary" id="sb-save-solo" style="display:none">Сохранить результат</button>
+    <button class="btn danger" id="sb-signout">Выйти</button>
+    <div id="sb-msg" class="muted"></div>
+  </div>
+</div>
+
+<script type="module">
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+const SUPABASE_URL = 'https://jgvzqstclivxjbwjuftp.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Impndnpxc3RjbGl2eXpid2p1ZnRwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTczNDA3NzcsImV4cCI6MjExMjkxNjc3N30.jdPQV_BEWrgCRoPoPepG1ZXoAiOA8In_3aBxR2Qcdmk';
+const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+const $ = (id)=>document.getElementById(id);
+const overlay = $('supabase-overlay');
+const panel = $('supabase-panel');
+let currentUser = null;
+let profile = null;
+let soloPending = null;
+
+function showOverlay(show){overlay.hidden = !show; panel.hidden = show || !currentUser;}
+function setError(el,msg){el.textContent = msg||'';}
+
+async function loadProfile(){
+  if(!currentUser) return;
+  const {data,error} = await sb.from('profiles').select('*').eq('id', currentUser.id).single();
+  if(error && error.code !== 'PGRST116'){ console.error(error); return; }
+  profile = data || null;
+  if(profile){
+    $('sb-name').textContent = profile.display_name || profile.username || currentUser.email;
+    $('sb-elo').textContent = 'ELO ' + (profile.elo_rating||1000);
+    $('sb-meta').textContent = (profile.games_played||0)+' игр · '+(profile.wins||0)+' побед';
+    $('sb-avatar').textContent = (profile.username||'U').slice(0,1).toUpperCase();
+    $('sb-solo-save').style.display = '';
+  }else{
+    $('sb-name').textContent = currentUser.email||'Игрок';
+    $('sb-elo').textContent = 'ELO 1000';
+    $('sb-meta').textContent = '0 игр · 0 побед';
+    $('sb-avatar').textContent = 'U';
+  }
+}
+
+async function createProfile(){
+  const {error} = await sb.from('profiles').insert({
+    id: currentUser.id,
+    username: $('sb-new-username').value.trim() || currentUser.email.split('@')[0],
+    display_name: $('sb-new-username').value.trim() || currentUser.email.split('@')[0],
+    elo_rating: 1000,
+  });
+  if(error){ setError($('sb-error'), error.message||'Не удалось создать профиль'); return false; }
+  return true;
+}
+
+/* ---------- Auth ---------- */
+$('sb-form-signin').onsubmit = async (e)=>{
+  e.preventDefault();
+  setError($('sb-error'),'');
+  const {data,error} = await sb.auth.signInWithPassword({
+    email: $('sb-email').value.trim(),
+    password: $('sb-password').value,
+  });
+  if(error){ setError($('sb-error'), error.message||'Ошибка входа'); return; }
+  currentUser = data.user;
+  await loadProfile();
+  showOverlay(false);
+};
+
+$('sb-form-signup').onsubmit = async (e)=>{
+  e.preventDefault();
+  setError($('sb-error'),'');
+  const {data,error} = await sb.auth.signUp({
+    email: $('sb-new-email').value.trim(),
+    password: $('sb-new-password').value,
+    options: { data: { username: $('sb-new-username').value.trim() } }
+  });
+  if(error){ setError($('sb-error'), error.message||'Ошибка регистрации'); return; }
+  currentUser = data.user;
+  if(currentUser){
+    await createProfile();
+    await loadProfile();
+    showOverlay(false);
+  }
+};
+
+$('sb-to-signup').onclick = ()=>{
+  $('sb-tab-signin').classList.remove('active');
+  $('sb-tab-signup').classList.add('active');
+  $('sb-form-signin').style.display='none';
+  $('sb-form-signup').style.display='block';
+  setError($('sb-error'),'');
+};
+$('sb-tab-signin').onclick = ()=>{
+  $('sb-tab-signup').classList.remove('active');
+  $('sb-tab-signin').classList.add('active');
+  $('sb-form-signup').style.display='none';
+  $('sb-form-signin').style.display='block';
+  setError($('sb-error'),'');
+};
+$('sb-tab-signup').onclick = ()=>{
+  $('sb-tab-signin').classList.remove('active');
+  $('sb-tab-signup').classList.add('active');
+  $('sb-form-signin').style.display='none';
+  $('sb-form-signup').style.display='block';
+  setError($('sb-error'),'');
+};
+
+$('sb-signout').onclick = async ()=>{
+  await sb.auth.signOut();
+  currentUser = null; profile = null; soloPending = null;
+  $('sb-save-solo').style.display='none';
+  showOverlay(true);
+};
+
+/* ---------- Save solo result ---------- */
+const ELO_K = (games)=> games < 10 ? 40 : 24;
+const eloDelta = (myRating, result)=>{
+  const k = ELO_K(profile ? profile.games_played||0 : 0);
+  const ex = 0.5;
+  const sc = result==='win'?1:result==='draw'?0.5:0;
+  let d = Math.round(k*(sc-ex));
+  if(sc===1 && d<1) d=1;
+  if(sc===0 && d>-1) d=-1;
+  return Math.max(100, myRating+d);
+};
+
+function readSoloResult(){
+  const resEl = document.getElementById('res');
+  if(!resEl || resEl.hidden) return null;
+  const rtEl = document.getElementById('rt');
+  const rc1El = document.getElementById('rc1');
+  if(!rtEl) return null;
+  const cls = rtEl.className||'';
+  const result = cls.includes('win')?'win':cls.includes('lose')?'lose':'draw';
+  const score = parseInt(rc1El?rc1El.textContent:'0',10)||0;
+  return {result, score};
+}
+
+let soloSaved = false;
+const soloObserver = new MutationObserver(()=>{
+  const resEl = document.getElementById('res');
+  if(resEl && resEl.hidden){ soloSaved = false; return; }
+  if(soloSaved) return;
+  const r = readSoloResult();
+  if(!r || !currentUser || !profile) return;
+  soloSaved = true;
+  saveSoloResult(r);
+});
+
+async function saveSoloResult(r){
+  if(!r.score) return;
+  // в соло-режиме любой завершённый раунд — игра, счёт > 0 — победа
+  const won = r.score > 0;
+  const newElo = eloDelta(profile.elo_rating||1000, won?'win':'lose');
+  const {error: updErr} = await sb.from('profiles').update({
+    elo_rating: newElo,
+    games_played: (profile.games_played||0)+1,
+    wins: (profile.wins||0)+(won?1:0),
+    losses: (profile.losses||0)+(won?0:1),
+    updated_at: new Date().toISOString(),
+  }).eq('id', currentUser.id);
+  if(updErr){ console.error('solo profile update error', updErr); return; }
+  profile.elo_rating = newElo;
+  profile.games_played = (profile.games_played||0)+1;
+  if(won) profile.wins = (profile.wins||0)+1;
+  else profile.losses = (profile.losses||0)+1;
+  $('sb-elo').textContent = 'ELO ' + newElo;
+  $('sb-meta').textContent = profile.games_played+' игр · '+profile.wins+' побед';
+  $('sb-msg').textContent = won ? 'Результат сохранён (победа)!' : 'Результат сохранён.';
+  setTimeout(()=>{$('sb-msg').textContent='';}, 2500);
+}
+
+$('sb-save-solo').onclick = ()=>{
+  if(soloPending){ saveSoloResult(soloPending); soloPending = null; $('sb-save-solo').style.display='none'; }
+};
+
+soloObserver.observe(document.body,{childList:true,subtree:true,attributes:true});
+
+/* ---------- Auth state ---------- */
+sb.auth.onAuthStateChange(async (event, session)=>{
+  if(event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED'){
+    currentUser = session.user;
+    await loadProfile();
+    showOverlay(false);
+  } else if(event === 'SIGNED_OUT'){
+    currentUser = null; profile = null; soloSaved = false; soloPending = null;
+    showOverlay(true);
+  }
+});
+
+// init: check existing session
+sb.auth.getSession().then(({data:{session}})=>{
+  if(session){ currentUser = session.user; loadProfile().then(()=>showOverlay(false)); }
+  else { showOverlay(true); }
+});
+</script>
 </body>
 </html>
