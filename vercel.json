@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "builds": [
+    { "src": "index1-arena.html", "use": "@vercel/static" },
+    { "src": "index1.html", "use": "@vercel/static" }
+  ],
+  "routes": [
+    { "src": "/", "dest": "/index1-arena.html" },
+    { "src": "/index1-arena.html", "dest": "/index1-arena.html" },
+    { "src": "/index1.html", "dest": "/index1.html" },
+    { "src": "/camera1.html", "dest": "/camera1.html" },
+    { "src": "/goy_padal_fixed.html", "dest": "/goy_padal_fixed.html" },
+    { "src": "/goy_padal_mobile_voice.html", "dest": "/goy_padal_mobile_voice.html" }
+  ]
+}
