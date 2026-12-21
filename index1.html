@@ -269,101 +269,71 @@ const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const $ = (id)=>document.getElementById(id);
 const overlay = $('supabase-overlay');
 const panel = $('supabase-panel');
-let currentUser = null;
 let profile = null;
+let matchChannel = null;
+let queueTimeout = null;
+let tg = null;
 let soloPending = null;
 
-function showOverlay(show){overlay.hidden = !show; panel.hidden = show || !currentUser;}
+function showPanel(show){overlay.hidden = true; panel.hidden = !show;}
 function setError(el,msg){el.textContent = msg||'';}
 
-async function loadProfile(){
-  if(!currentUser) return;
-  const {data,error} = await sb.from('profiles').select('*').eq('id', currentUser.id).single();
-  if(error && error.code !== 'PGRST116'){ console.error(error); return; }
-  profile = data || null;
-  if(profile){
-    $('sb-name').textContent = profile.display_name || profile.username || currentUser.email;
-    $('sb-elo').textContent = 'ELO ' + (profile.elo_rating||1000);
-    $('sb-meta').textContent = (profile.games_played||0)+' игр · '+(profile.wins||0)+' побед';
-    $('sb-avatar').textContent = (profile.username||'U').slice(0,1).toUpperCase();
-    $('sb-solo-save').style.display = '';
-  }else{
-    $('sb-name').textContent = currentUser.email||'Игрок';
-    $('sb-elo').textContent = 'ELO 1000';
-    $('sb-meta').textContent = '0 игр · 0 побед';
-    $('sb-avatar').textContent = 'U';
-  }
-}
-
-async function createProfile(){
-  const {error} = await sb.from('profiles').insert({
-    id: currentUser.id,
-    username: $('sb-new-username').value.trim() || currentUser.email.split('@')[0],
-    display_name: $('sb-new-username').value.trim() || currentUser.email.split('@')[0],
+async function loadOrCreateProfile(tgUser){
+  const telegramId = String(tgUser.id);
+  const {data,error} = await sb.from('profiles').select('*').eq('telegram_id', telegramId).single();
+  if(error && error.code !== 'PGRST116'){ console.error(error); return null; }
+  if(data){ return data; }
+  const {data: inserted, error: insErr} = await sb.from('profiles').insert({
+    id: crypto.randomUUID(),
+    telegram_id: telegramId,
+    username: tgUser.username || tgUser.first_name || 'user'+telegramId,
+    display_name: tgUser.first_name || tgUser.username || 'Игрок',
     elo_rating: 1000,
-  });
-  if(error){ setError($('sb-error'), error.message||'Не удалось создать профиль'); return false; }
-  return true;
+  }).select().single();
+  if(insErr){ console.error(insErr); return null; }
+  return inserted;
 }
 
-/* ---------- Auth ---------- */
-$('sb-form-signin').onsubmit = async (e)=>{
-  e.preventDefault();
-  setError($('sb-error'),'');
-  const {data,error} = await sb.auth.signInWithPassword({
-    email: $('sb-email').value.trim(),
-    password: $('sb-password').value,
-  });
-  if(error){ setError($('sb-error'), error.message||'Ошибка входа'); return; }
-  currentUser = data.user;
-  await loadProfile();
-  showOverlay(false);
-};
+function renderProfile(){
+  if(!profile){ return; }
+  $('sb-name').textContent = profile.display_name || profile.username || 'Игрок';
+  $('sb-elo').textContent = 'ELO ' + (profile.elo_rating||1000);
+  $('sb-meta').textContent = (profile.games_played||0)+' игр · '+(profile.wins||0)+' побед';
+  $('sb-avatar').textContent = (profile.username||'U').slice(0,1).toUpperCase();
+  $('sb-solo-save').style.display = '';
+}
 
-$('sb-form-signup').onsubmit = async (e)=>{
-  e.preventDefault();
-  setError($('sb-error'),'');
-  const {data,error} = await sb.auth.signUp({
-    email: $('sb-new-email').value.trim(),
-    password: $('sb-new-password').value,
-    options: { data: { username: $('sb-new-username').value.trim() } }
-  });
-  if(error){ setError($('sb-error'), error.message||'Ошибка регистрации'); return; }
-  currentUser = data.user;
-  if(currentUser){
-    await createProfile();
-    await loadProfile();
-    showOverlay(false);
+/* ---------- Telegram auth ---------- */
+async function initTelegram(){
+  const tgWin = window.Telegram || window.webkitTelegram || {};
+  tg = tgWin.WebApp;
+  if(tg){
+    tg.expand();
+    const theme = tg.themeParams||{};
+    if(theme.bg_color){ document.documentElement.style.setProperty('--background', theme.bg_color); }
+    if(theme.button_color){ document.documentElement.style.setProperty('--primary', theme.button_color); }
+    if(theme.button_text_color){ document.documentElement.style.setProperty('--primary-foreground', theme.button_text_color); }
+    const user = tg.initDataUnsafe && tg.initDataUnsafe.user;
+    if(user){
+      profile = await loadOrCreateProfile(user);
+      if(profile){
+        renderProfile();
+        showPanel(true);
+        return;
+      }
+    }
   }
-};
+  showPanel(false);
+  overlay.hidden = false;
+}
 
-$('sb-to-signup').onclick = ()=>{
-  $('sb-tab-signin').classList.remove('active');
-  $('sb-tab-signup').classList.add('active');
-  $('sb-form-signin').style.display='none';
-  $('sb-form-signup').style.display='block';
-  setError($('sb-error'),'');
-};
-$('sb-tab-signin').onclick = ()=>{
-  $('sb-tab-signup').classList.remove('active');
-  $('sb-tab-signin').classList.add('active');
-  $('sb-form-signup').style.display='none';
-  $('sb-form-signin').style.display='block';
-  setError($('sb-error'),'');
-};
-$('sb-tab-signup').onclick = ()=>{
-  $('sb-tab-signin').classList.remove('active');
-  $('sb-tab-signup').classList.add('active');
-  $('sb-form-signin').style.display='none';
-  $('sb-form-signup').style.display='block';
-  setError($('sb-error'),'');
-};
-
-$('sb-signout').onclick = async ()=>{
-  await sb.auth.signOut();
-  currentUser = null; profile = null; soloPending = null;
+$('sb-signout').onclick = ()=>{
+  if(queueTimeout) clearTimeout(queueTimeout);
+  if(matchChannel){ matchChannel.unsubscribe(); matchChannel = null; }
+  profile = null;
   $('sb-save-solo').style.display='none';
-  showOverlay(true);
+  showPanel(false);
+  overlay.hidden = false;
 };
 
 /* ---------- Save solo result ---------- */
@@ -392,18 +362,15 @@ function readSoloResult(){
 
 let soloSaved = false;
 const soloObserver = new MutationObserver(()=>{
-  const resEl = document.getElementById('res');
-  if(resEl && resEl.hidden){ soloSaved = false; return; }
   if(soloSaved) return;
   const r = readSoloResult();
-  if(!r || !currentUser || !profile) return;
+  if(!r || !profile) return;
   soloSaved = true;
   saveSoloResult(r);
 });
 
 async function saveSoloResult(r){
   if(!r.score) return;
-  // в соло-режиме любой завершённый раунд — игра, счёт > 0 — победа
   const won = r.score > 0;
   const newElo = eloDelta(profile.elo_rating||1000, won?'win':'lose');
   const {error: updErr} = await sb.from('profiles').update({
@@ -412,7 +379,7 @@ async function saveSoloResult(r){
     wins: (profile.wins||0)+(won?1:0),
     losses: (profile.losses||0)+(won?0:1),
     updated_at: new Date().toISOString(),
-  }).eq('id', currentUser.id);
+  }).eq('id', profile.id);
   if(updErr){ console.error('solo profile update error', updErr); return; }
   profile.elo_rating = newElo;
   profile.games_played = (profile.games_played||0)+1;
@@ -430,23 +397,32 @@ $('sb-save-solo').onclick = ()=>{
 
 soloObserver.observe(document.body,{childList:true,subtree:true,attributes:true});
 
-/* ---------- Auth state ---------- */
-sb.auth.onAuthStateChange(async (event, session)=>{
-  if(event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED'){
-    currentUser = session.user;
-    await loadProfile();
-    showOverlay(false);
-  } else if(event === 'SIGNED_OUT'){
-    currentUser = null; profile = null; soloSaved = false; soloPending = null;
-    showOverlay(true);
+/* ---------- Telegram auth ---------- */
+async function initTelegram(){
+  const tgWin = window.Telegram || window.webkitTelegram || {};
+  tg = tgWin.WebApp;
+  if(tg){
+    tg.expand();
+    const theme = tg.themeParams||{};
+    if(theme.bg_color){ document.documentElement.style.setProperty('--background', theme.bg_color); }
+    if(theme.button_color){ document.documentElement.style.setProperty('--primary', theme.button_color); }
+    if(theme.button_text_color){ document.documentElement.style.setProperty('--primary-foreground', theme.button_text_color); }
+    const user = tg.initDataUnsafe && tg.initDataUnsafe.user;
+    if(user){
+      profile = await loadOrCreateProfile(user);
+      if(profile){
+        renderProfile();
+        showPanel(true);
+        return;
+      }
+    }
   }
-});
+  showPanel(false);
+  overlay.hidden = false;
+}
 
-// init: check existing session
-sb.auth.getSession().then(({data:{session}})=>{
-  if(session){ currentUser = session.user; loadProfile().then(()=>showOverlay(false)); }
-  else { showOverlay(true); }
-});
+/* ---------- Init ---------- */
+initTelegram();
 </script>
 </body>
 </html>

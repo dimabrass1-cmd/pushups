@@ -34,6 +34,7 @@ function rd(){try{return JSON.parse(localStorage.getItem(K)||'{}')}catch(e){retu
 window.ELO={tier:function(r){for(var i=0;i<T.length;i++)if(r<T[i][0])return{e:T[i][1],n:{ru:T[i][2],en:T[i][3]}}},
 get:function(x){var o=rd()[x]||{};return{r:o.r||1000,g:o.g||0,w:o.w||0,l:o.l||0}},
 apply:function(x,opp,res){var a=rd(),o=a[x]||{r:1000,g:0,w:0,l:0},k=o.g<10?40:24,ex=1/(1+Math.pow(10,(opp-o.r)/400)),sc=res==='win'?1:res==='draw'?.5:0,d=Math.round(k*(sc-ex));if(sc===1&&d<1)d=1;if(sc===0&&d>-1)d=-1;var nr=Math.max(100,o.r+d);a[x]={r:nr,g:o.g+1,w:o.w+(sc===1?1:0),l:o.l+(sc===0?1:0)};try{localStorage.setItem(K,JSON.stringify(a))}catch(e){}return{d:nr-o.r,r:nr}}}})();</script>
+<script src="https://telegram.org/js/telegram-web-app-7.0.js"></script>
 <style id="arena">
 :root{color-scheme:dark;--radius:1.15rem;--background:oklch(17% .03 275);--foreground:oklch(96% .01 250);--card:oklch(23% .035 275);--card-foreground:oklch(96% .01 250);--popover:oklch(23% .035 275);--popover-foreground:oklch(96% .01 250);--primary:oklch(78% .21 150);--primary-foreground:oklch(20% .05 150);--primary-shade:oklch(56% .19 150);--primary-soft:oklch(30% .07 150);--secondary:oklch(72% .17 245);--secondary-foreground:oklch(18% .05 250);--secondary-shade:oklch(52% .16 250);--secondary-soft:oklch(30% .07 250);--accent:oklch(76% .19 50);--accent-foreground:oklch(20% .05 50);--accent-shade:oklch(56% .17 45);--accent-soft:oklch(32% .07 50);--gold:oklch(85% .17 85);--gold-shade:oklch(75% .15 80);--muted:oklch(27% .03 275);--muted-foreground:oklch(72% .025 270);--border:oklch(34% .035 275);--border-shade:oklch(12% .03 275);--input:oklch(34% .035 275);--ring:oklch(72% .17 245)}
 body{background:radial-gradient(900px 520px at 50% -8%,oklch(32% .1 285/.6),transparent 65%),radial-gradient(700px 400px at 100% 100%,oklch(30% .09 200/.35),transparent 60%),var(--background) fixed;min-height:100dvh}
@@ -348,113 +349,79 @@ const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const $ = (id)=>document.getElementById(id);
 const overlay = $('supabase-overlay');
 const panel = $('supabase-panel');
-let currentUser = null;
 let profile = null;
 let matchChannel = null;
 let queueTimeout = null;
+let tg = null;
 
-function showOverlay(show){overlay.hidden = !show; panel.hidden = show || !currentUser;}
 function setError(el,msg){el.textContent = msg||'';}
+function showPanel(show){overlay.hidden = true; panel.hidden = !show;}
 
-async function loadProfile(){
-  if(!currentUser) return;
-  const {data,error} = await sb.from('profiles').select('*').eq('id', currentUser.id).single();
-  if(error && error.code !== 'PGRST116'){ console.error(error); return; }
-  profile = data || null;
-  if(profile){
-    $('sb-name').textContent = profile.display_name || profile.username || currentUser.email;
-    $('sb-elo').textContent = 'ELO ' + (profile.elo_rating||1000);
-    $('sb-meta').textContent = (profile.games_played||0)+' игр · '+(profile.wins||0)+' побед';
-    $('sb-avatar').textContent = (profile.username||'U').slice(0,1).toUpperCase();
-  }else{
-    $('sb-name').textContent = currentUser.email||'Игрок';
-    $('sb-elo').textContent = 'ELO 1000';
-    $('sb-meta').textContent = '0 игр · 0 побед';
-    $('sb-avatar').textContent = 'U';
-  }
-}
-
-async function createProfile(){
-  const {error} = await sb.from('profiles').insert({
-    id: currentUser.id,
-    username: $('sb-new-username').value.trim() || currentUser.email.split('@')[0],
-    display_name: $('sb-new-username').value.trim() || currentUser.email.split('@')[0],
+async function loadOrCreateProfile(tgUser){
+  const telegramId = String(tgUser.id);
+  const {data,error} = await sb.from('profiles').select('*').eq('telegram_id', telegramId).single();
+  if(error && error.code !== 'PGRST116'){ console.error(error); return null; }
+  if(data){ return data; }
+  const {data: inserted, error: insErr} = await sb.from('profiles').insert({
+    id: crypto.randomUUID(),
+    telegram_id: telegramId,
+    username: tgUser.username || tgUser.first_name || 'user'+telegramId,
+    display_name: tgUser.first_name || tgUser.username || 'Игрок',
     elo_rating: 1000,
-  });
-  if(error){ setError($('sb-error'), error.message||'Не удалось создать профиль'); return false; }
-  return true;
+  }).select().single();
+  if(insErr){ console.error(insErr); return null; }
+  return inserted;
 }
 
-/* ---------- Auth ---------- */
-$('sb-form-signin').onsubmit = async (e)=>{
-  e.preventDefault();
-  setError($('sb-error'),'');
-  const {data,error} = await sb.auth.signInWithPassword({
-    email: $('sb-email').value.trim(),
-    password: $('sb-password').value,
-  });
-  if(error){ setError($('sb-error'), error.message||'Ошибка входа'); return; }
-  currentUser = data.user;
-  await loadProfile();
-  showOverlay(false);
-};
+function renderProfile(){
+  if(!profile){ return; }
+  $('sb-name').textContent = profile.display_name || profile.username || 'Игрок';
+  $('sb-elo').textContent = 'ELO ' + (profile.elo_rating||1000);
+  $('sb-meta').textContent = (profile.games_played||0)+' игр · '+(profile.wins||0)+' побед';
+  $('sb-avatar').textContent = (profile.username||'U').slice(0,1).toUpperCase();
+}
 
-$('sb-form-signup').onsubmit = async (e)=>{
-  e.preventDefault();
-  setError($('sb-error'),'');
-  const {data,error} = await sb.auth.signUp({
-    email: $('sb-new-email').value.trim(),
-    password: $('sb-new-password').value,
-    options: { data: { username: $('sb-new-username').value.trim() } }
-  });
-  if(error){ setError($('sb-error'), error.message||'Ошибка регистрации'); return; }
-  currentUser = data.user;
-  if(currentUser){
-    await createProfile();
-    await loadProfile();
-    showOverlay(false);
+/* ---------- Telegram auth ---------- */
+async function initTelegram(){
+  const tgWin = window.Telegram || window.webkitTelegram || {};
+  tg = tgWin.WebApp;
+  if(tg){
+    tg.expand();
+    const theme = tg.themeParams||{};
+    if(theme.bg_color){ document.documentElement.style.setProperty('--background', theme.bg_color); }
+    if(theme.button_color){ document.documentElement.style.setProperty('--primary', theme.button_color); }
+    if(theme.button_text_color){ document.documentElement.style.setProperty('--primary-foreground', theme.button_text_color); }
+    const user = tg.initDataUnsafe && tg.initDataUnsafe.user;
+    if(user){
+      profile = await loadOrCreateProfile(user);
+      if(profile){
+        renderProfile();
+        showPanel(true);
+        return;
+      }
+    }
   }
-};
+  showPanel(false);
+  overlay.hidden = false;
+}
 
-$('sb-to-signup').onclick = ()=>{
-  $('sb-tab-signin').classList.remove('active');
-  $('sb-tab-signup').classList.add('active');
-  $('sb-form-signin').style.display='none';
-  $('sb-form-signup').style.display='block';
-  setError($('sb-error'),'');
-};
-$('sb-tab-signin').onclick = ()=>{
-  $('sb-tab-signup').classList.remove('active');
-  $('sb-tab-signin').classList.add('active');
-  $('sb-form-signup').style.display='none';
-  $('sb-form-signin').style.display='block';
-  setError($('sb-error'),'');
-};
-$('sb-tab-signup').onclick = ()=>{
-  $('sb-tab-signin').classList.remove('active');
-  $('sb-tab-signup').classList.add('active');
-  $('sb-form-signin').style.display='none';
-  $('sb-form-signup').style.display='block';
-  setError($('sb-error'),'');
-};
-
-$('sb-signout').onclick = async ()=>{
+$('sb-signout').onclick = ()=>{
   if(queueTimeout) clearTimeout(queueTimeout);
   if(matchChannel){ matchChannel.unsubscribe(); matchChannel = null; }
-  await sb.auth.signOut();
-  currentUser = null; profile = null;
+  profile = null;
   $('sb-match-find').style.display='';
   $('sb-match-stop').style.display='none';
   $('sb-match-card').classList.add('hidden');
   $('sb-match-accept').style.display='none';
-  showOverlay(true);
+  showPanel(false);
+  overlay.hidden = false;
 };
 
 /* ---------- Matchmaking ---------- */
 async function joinQueue(){
   if(!profile) return;
   const {error: e1} = await sb.from('match_queue').upsert({
-    user_id: currentUser.id,
+    user_id: profile.id,
     elo_rating: profile.elo_rating||1000,
     status: 'waiting',
     opponent_id: null,
@@ -465,30 +432,28 @@ async function joinQueue(){
 }
 
 async function tryMatch(){
-  // перепроверяем, что мы всё ещё в очереди со статусом waiting
-  const {data: me} = await sb.from('match_queue').select('*').eq('user_id', currentUser.id).single();
+  const {data: me} = await sb.from('match_queue').select('*').eq('user_id', profile.id).single();
   if(!me || me.status!=='waiting') return;
   const {data: rows, error} = await sb
     .from('match_queue')
     .select('*')
     .eq('status','waiting')
-    .neq('user_id', currentUser.id)
+    .neq('user_id', profile.id)
     .order('elo_rating')
     .limit(5);
   if(error || !rows || rows.length===0) return;
   const myElo = profile.elo_rating||1000;
   rows.sort((a,b)=>Math.abs(a.elo_rating-myElo)-Math.abs(b.elo_rating-myElo));
   const opp = rows[0];
-  // обновляем свой статус только если всё ещё waiting (защита от race condition)
-  const {error: e1} = await sb.from('match_queue').update({status:'matched', opponent_id: opp.user_id}).eq('user_id', currentUser.id).eq('status','waiting');
+  const {error: e1} = await sb.from('match_queue').update({status:'matched', opponent_id: opp.user_id}).eq('user_id', profile.id).eq('status','waiting');
   if(e1) return;
-  await sb.from('match_queue').update({status:'matched', opponent_id: currentUser.id}).eq('user_id', opp.user_id).eq('status','waiting');
+  await sb.from('match_queue').update({status:'matched', opponent_id: profile.id}).eq('user_id', opp.user_id).eq('status','waiting');
 }
 
 async function leaveQueue(){
   if(matchChannel){ matchChannel.unsubscribe(); matchChannel = null; }
   if(queueTimeout) clearTimeout(queueTimeout);
-  await sb.from('match_queue').delete().eq('user_id', currentUser.id);
+  await sb.from('match_queue').delete().eq('user_id', profile.id);
   $('sb-match-find').style.display='';
   $('sb-match-stop').style.display='none';
   $('sb-match-card').classList.add('hidden');
@@ -497,9 +462,9 @@ async function leaveQueue(){
 }
 
 function listenQueue(){
-  matchChannel = sb.channel('matchmaking:'+currentUser.id);
+  matchChannel = sb.channel('matchmaking:'+profile.id);
   matchChannel
-    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'match_queue', filter: `user_id=eq.${currentUser.id}` }, (payload)=>{
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'match_queue', filter: `user_id=eq.${profile.id}` }, (payload)=>{
       const row = payload.new;
       if(row.status === 'matched'){
         handleMatchedRow(row);
@@ -508,14 +473,12 @@ function listenQueue(){
     .subscribe(async (status)=>{
       if(status === 'SUBSCRIBED'){
         $('sb-msg').textContent = 'Поиск соперника…';
-        // если уже matched (произошло между upsert и подпиской)
-        const {data: me} = await sb.from('match_queue').select('*').eq('user_id', currentUser.id).single();
+        const {data: me} = await sb.from('match_queue').select('*').eq('user_id', profile.id).single();
         if(me && me.status === 'matched'){
           handleMatchedRow(me);
         }
       }
     });
-  // auto-leave after 2 minutes
   queueTimeout = setTimeout(()=>{
     if(matchChannel && $('sb-match-stop').style.display !== 'none'){
       leaveQueue();
@@ -535,13 +498,12 @@ async function handleMatchedRow(row){
   $('sb-match-find').style.display='none';
   $('sb-match-stop').style.display='none';
   $('sb-msg').textContent = 'Соперник найден!';
-  // store pending match id for accept
   $('sb-match-accept').dataset.matchId = row.id;
   $('sb-match-accept').dataset.oppId = oppId;
 }
 
 $('sb-match-find').onclick = async ()=>{
-  if(!currentUser){ showOverlay(true); return; }
+  if(!profile){ return; }
   $('sb-match-find').style.display='none';
   $('sb-match-stop').style.display='';
   $('sb-match-card').classList.add('hidden');
@@ -554,114 +516,98 @@ $('sb-match-accept').onclick = async ()=>{
   const matchId = $('sb-match-accept').dataset.matchId;
   const oppId = $('sb-match-accept').dataset.oppId;
   if(!matchId) return;
-  // mark match accepted -> create/update matches record
   const {data, error} = await sb.from('matches').insert({
-    player1_id: currentUser.id,
+    player1_id: profile.id,
     player2_id: oppId,
     status: 'active',
     started_at: new Date().toISOString(),
   }).select().single();
   if(error){ console.error(error); $('sb-match-err').textContent='Не удалось создать матч'; return; }
-  // redirect to duel with room params so existing game picks it up
   const room = 'sb-'+matchId;
   const url = new URL(location.href);
   url.searchParams.set('room', room);
-  url.searchParams.set('host', currentUser.id === (data.player1_id) ? '1' : '0');
-  url.searchParams.set('name', profile.username||currentUser.email);
+  url.searchParams.set('host', profile.id === data.player1_id ? '1' : '0');
+  url.searchParams.set('name', profile.username||profile.display_name);
   location.href = url.toString();
 };
 
-/* ---------- Auth state ---------- */
-sb.auth.onAuthStateChange(async (event, session)=>{
-  if(event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED'){
-    currentUser = session.user;
-    await loadProfile();
-    showOverlay(false);
-  } else if(event === 'SIGNED_OUT'){
-    currentUser = null; profile = null;
-    showOverlay(true);
+/* ---------- Save match result ---------- */
+const ELO_K = (games)=> games < 10 ? 40 : 24;
+const eloDelta = (myRating, oppRating, result)=>{
+  const k = ELO_K(profile ? profile.games_played||0 : 0);
+  const ex = 1/(1+Math.pow(10,(oppRating-myRating)/400));
+  const sc = result==='win'?1:result==='draw'?0.5:0;
+  let d = Math.round(k*(sc-ex));
+  if(sc===1 && d<1) d=1;
+  if(sc===0 && d>-1) d=-1;
+  return Math.max(100, myRating+d);
+};
+
+function readDuelResult(){
+  const resEl = document.getElementById('res');
+  if(!resEl || resEl.hidden) return null;
+  const rtEl = document.getElementById('rt');
+  const rc1El = document.getElementById('rc1');
+  const rc2El = document.getElementById('rc2');
+  if(!rtEl) return null;
+  const cls = rtEl.className||'';
+  const result = cls.includes('win')?'win':cls.includes('lose')?'lose':'draw';
+  const myScore = parseInt(rc1El?rc1El.textContent:'0',10)||0;
+  const oppScore = parseInt(rc2El?rc2El.textContent:'0',10)||0;
+  return {result, myScore, oppScore};
+}
+
+let resultSaved = false;
+const resultObserver = new MutationObserver(()=>{
+  if(resultSaved) return;
+  const r = readDuelResult();
+  if(!r || !profile) return;
+  const side2 = document.getElementById('side2');
+  if(side2 && !side2.hidden){
+    resultSaved = true;
+    saveMatchResult(r);
   }
 });
+resultObserver.observe(document.body,{childList:true,subtree:true,attributes:true});
 
-// init: check existing session
-sb.auth.getSession().then(({data:{session}})=>{
-  if(session){ currentUser = session.user; loadProfile().then(()=>showOverlay(false)); }
-  else { showOverlay(true); }
-});
-	/* ---------- Save match result after duel ends ---------- */
-	const ELO_K = (games)=> games < 10 ? 40 : 24;
-	const eloDelta = (myRating, oppRating, result)=>{
-	  const k = ELO_K(profile ? profile.games_played||0 : 0);
-	  const ex = 1/(1+Math.pow(10,(oppRating-myRating)/400));
-	  const sc = result==='win'?1:result==='draw'?0.5:0;
-	  let d = Math.round(k*(sc-ex));
-	  if(sc===1 && d<1) d=1;
-	  if(sc===0 && d>-1) d=-1;
-	  return Math.max(100, myRating+d);
-	};
+async function saveMatchResult(r){
+  const {data: matches} = await sb.from('matches').select('*').or('player1_id.eq.'+profile.id+',player2_id.eq.'+profile.id).order('created_at',{ascending:false}).limit(1);
+  const match = matches&&matches[0];
+  if(!match || match.status==='finished') return;
+  const oppId = match.player1_id===profile.id ? match.player2_id : match.player1_id;
+  const {data: oppProfile} = await sb.from('profiles').select('elo_rating').eq('id', oppId).single();
+  const oppElo = (oppProfile&&oppProfile.elo_rating)||1000;
+  const myNewElo = eloDelta(profile.elo_rating||1000, oppElo, r.result);
+  const won = r.result==='win';
+  const lost = r.result==='lose';
+  const {error: updErr} = await sb.from('profiles').update({
+    elo_rating: myNewElo,
+    games_played: (profile.games_played||0)+1,
+    wins: (profile.wins||0)+(won?1:0),
+    losses: (profile.losses||0)+(lost?1:0),
+    updated_at: new Date().toISOString(),
+  }).eq('id', profile.id);
+  if(updErr){ console.error('profile update error', updErr); return; }
+  profile.elo_rating = myNewElo;
+  profile.games_played = (profile.games_played||0)+1;
+  if(won) profile.wins = (profile.wins||0)+1;
+  if(lost) profile.losses = (profile.losses||0)+1;
+  $('sb-elo').textContent = 'ELO ' + myNewElo;
+  $('sb-meta').textContent = profile.games_played+' игр · '+profile.wins+' побед';
+  const meP1 = match.player1_id===profile.id;
+  const {error: mErr} = await sb.from('matches').update({
+    status:'finished',
+    finished_at: new Date().toISOString(),
+    winner_id: won?profile.id:(lost?oppId:null),
+    score1: meP1 ? r.myScore : r.oppScore,
+    score2: meP1 ? r.oppScore : r.myScore,
+    room: match.room,
+  }).eq('id', match.id);
+  if(mErr) console.error('match update error', mErr);
+}
 
-	function readDuelResult(){
-	  const resEl = document.getElementById('res');
-	  if(!resEl || resEl.hidden) return null;
-	  const rtEl = document.getElementById('rt');
-	  const rc1El = document.getElementById('rc1');
-	  const rc2El = document.getElementById('rc2');
-	  if(!rtEl) return null;
-	  const cls = rtEl.className||'';
-	  const result = cls.includes('win')?'win':cls.includes('lose')?'lose':'draw';
-	  const myScore = parseInt(rc1El?rc1El.textContent:'0',10)||0;
-	  const oppScore = parseInt(rc2El?rc2El.textContent:'0',10)||0;
-	  return {result, myScore, oppScore};
-	}
-
-	let resultSaved = false;
-	const resultObserver = new MutationObserver(()=>{
-	  if(resultSaved) return;
-	  const r = readDuelResult();
-	  if(!r || !currentUser || !profile) return;
-	  const side2 = document.getElementById('side2');
-	  if(side2 && !side2.hidden){
-	    resultSaved = true;
-	    saveMatchResult(r);
-	  }
-	});
-	resultObserver.observe(document.body,{childList:true,subtree:true,attributes:true});
-
-	async function saveMatchResult(r){
-	  const {data: matches} = await sb.from('matches').select('*').or('player1_id.eq.'+currentUser.id+',player2_id.eq.'+currentUser.id).order('created_at',{ascending:false}).limit(1);
-	  const match = matches&&matches[0];
-	  if(!match || match.status==='finished') return;
-	  const oppId = match.player1_id===currentUser.id ? match.player2_id : match.player1_id;
-	  const {data: oppProfile} = await sb.from('profiles').select('elo_rating').eq('id', oppId).single();
-	  const oppElo = (oppProfile&&oppProfile.elo_rating)||1000;
-	  const myNewElo = eloDelta(profile.elo_rating||1000, oppElo, r.result);
-	  const won = r.result==='win';
-	  const lost = r.result==='lose';
-	  const {error: updErr} = await sb.from('profiles').update({
-	    elo_rating: myNewElo,
-	    games_played: (profile.games_played||0)+1,
-	    wins: (profile.wins||0)+(won?1:0),
-	    losses: (profile.losses||0)+(lost?1:0),
-	    updated_at: new Date().toISOString(),
-	  }).eq('id', currentUser.id);
-	  if(updErr){ console.error('profile update error', updErr); return; }
-	  profile.elo_rating = myNewElo;
-	  profile.games_played = (profile.games_played||0)+1;
-	  if(won) profile.wins = (profile.wins||0)+1;
-	  if(lost) profile.losses = (profile.losses||0)+1;
-	  $('sb-elo').textContent = 'ELO ' + myNewElo;
-	  $('sb-meta').textContent = profile.games_played+' игр · '+profile.wins+' побед';
-	  const meP1 = match.player1_id===currentUser.id;
-	  const {error: mErr} = await sb.from('matches').update({
-	    status:'finished',
-	    finished_at: new Date().toISOString(),
-	    winner_id: won?currentUser.id:(lost?oppId:null),
-	    score1: meP1 ? r.myScore : r.oppScore,
-	    score2: meP1 ? r.oppScore : r.myScore,
-	    room: match.room,
-	  }).eq('id', match.id);
-	  if(mErr) console.error('match update error', mErr);
-	}
+/* ---------- Init ---------- */
+initTelegram();
 </script>
 </body>
 </html>
