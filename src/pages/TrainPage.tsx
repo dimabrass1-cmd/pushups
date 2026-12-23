@@ -2660,56 +2660,53 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                 </div>
               )}
 
+              {mode !== 'challenge' && workoutResult?.workoutId && (
+                <div className="card mt12" style={{ textAlign: 'left', padding: 14, borderColor: 'rgba(74,222,128,.45)', background: 'rgba(34,197,94,.08)' }}>
+                  {!createdChallenge ? (
+                    <button
+                      className="btn btn-primary btn-block"
+                      disabled={creatingChallenge}
+                      onClick={async () => {
+                        if (!workoutResult.workoutId) return;
+                        setCreatingChallenge(true);
+                        const chal = await createChallenge(workoutResult.workoutId);
+                        setCreatingChallenge(false);
+                        if (chal) setCreatedChallenge(chal);
+                      }}
+                    >
+                      {creatingChallenge ? tr('auto.train.creatingChallenge', undefined, 'Создаём вызов…') : `${tr('auto.train.challengeFriendWithResult', undefined, 'Бросить вызов другу с этим результатом')} (${summary.reps})`}
+                    </button>
+                  ) : (
+                    <>
+                      <div className="row mt8" style={{ gap: 8 }}>
+                        <button
+                          className="btn btn-primary"
+                          style={{ flex: 2 }}
+                          onClick={() => {
+                            const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}&mode=fullscreen`;
+                            shareUrl(link, tr('auto.train.shareChallengeText', { n: summary.reps, ex: exNameOf(ex, true).toLowerCase() }, 'Я сделал {n} {ex} с камерой в Pushup Battle! Сможешь больше? Проверь на камере!'));
+                          }}
+                        >{tr('auto.train.sendToTelegram', undefined, 'Отправить в Telegram')}</button>
+                        <button
+                          className="btn btn-outline"
+                          style={{ flex: 1 }}
+                          onClick={async () => {
+                            const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}&mode=fullscreen`;
+                            const ok = await copyText(link);
+                            if (ok) { setCopied(true); setTimeout(() => setCopied(false), 2200); }
+                          }}
+                        >{copied ? tr('common.copied') : tr('common.copy')}</button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
               <details className="mt12" style={{ textAlign: 'left' }} open={search.cal === '1' ? true : undefined}>
                 <summary style={{ cursor: 'pointer', textAlign: 'center', fontSize: 12.5, color: '#94a3b8', fontWeight: 700, padding: '6px 0' }}>
                   {tr('train.detailsShareCal')}
                 </summary>
                 <div className="col mt8" style={{ gap: 10 }}>
-                  {mode !== 'challenge' && workoutResult?.workoutId && (
-                    <div className="card" style={{ textAlign: 'left', padding: 14 }}>
-                      {!createdChallenge ? (
-                        <button
-                          className="btn btn-secondary btn-block"
-                          disabled={creatingChallenge}
-                          onClick={async () => {
-                            if (!workoutResult.workoutId) return;
-                            setCreatingChallenge(true);
-                            const chal = await createChallenge(workoutResult.workoutId);
-                            setCreatingChallenge(false);
-                            if (chal) setCreatedChallenge(chal);
-                          }}
-                        >
-                          {creatingChallenge ? tr('auto.train.creatingChallenge', undefined, 'Создаём вызов…') : tr('auto.train.challengeFriendWithResult', undefined, 'Бросить вызов другу с этим результатом')}
-                        </button>
-                      ) : (
-                        <>
-                          <div className="bold small mb8">{tr('auto.train.challengeLinkReady', undefined, 'Ссылка на вызов готова:')}</div>
-                          <div className="small" style={{ wordBreak: 'break-all', userSelect: 'all', color: '#7dd3fc', background: '#0f172a', padding: 10, borderRadius: 12 }}>
-                            https://t.me/pushupbattleapp_bot/pushupbattle?startapp={createdChallenge.code}&amp;mode=fullscreen
-                          </div>
-                          <div className="row mt8" style={{ gap: 8 }}>
-                            <button
-                              className="btn btn-primary btn-sm"
-                              style={{ flex: 1 }}
-                              onClick={() => {
-                                const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}&mode=fullscreen`;
-                                shareUrl(link, tr('auto.train.shareChallengeText', { n: summary.reps, ex: exNameOf(ex, true).toLowerCase() }, 'Я сделал {n} {ex} с камерой в Pushup Battle! Сможешь больше? Проверь на камере!'));
-                              }}
-                            >{tr('auto.train.sendToTelegram', undefined, 'Отправить в Telegram')}</button>
-                            <button
-                              className="btn btn-outline btn-sm"
-                              style={{ flex: 1 }}
-                              onClick={async () => {
-                                const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}&mode=fullscreen`;
-                                const ok = await copyText(link);
-                                if (ok) { setCopied(true); setTimeout(() => setCopied(false), 2200); }
-                              }}
-                            >{copied ? tr('common.copied') : tr('common.copy')}</button>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  )}
 
                   <div className="card" style={{ padding: 14, borderColor: 'rgba(56,189,248,.4)' }}>
                     {calDone ? (

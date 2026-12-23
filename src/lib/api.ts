@@ -13,9 +13,13 @@ function getBootSource(): string | null {
   try {
     const w = (window as any).Telegram?.WebApp;
     const raw = String(w?.initDataUnsafe?.start_param || new URLSearchParams(location.search).get('startapp') || '');
-    if (raw && SRC_RE.test(raw) && !raw.startsWith('room_') && !raw.startsWith('ch_')) {
-      try { sessionStorage.setItem('pb_boot_source', raw); } catch {}
-      return raw;
+    let norm = '';
+    if (raw.startsWith('ch_')) norm = 'viral_challenge';
+    else if (raw.startsWith('room_')) norm = 'viral_room';
+    else if (SRC_RE.test(raw)) norm = raw;
+    if (norm) {
+      try { sessionStorage.setItem('pb_boot_source', norm); } catch {}
+      return norm;
     }
   } catch {}
   return null;
