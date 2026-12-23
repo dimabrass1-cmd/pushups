@@ -5,6 +5,7 @@ import { useStore } from '../lib/store';
 import { useI18n } from '../lib/i18n';
 import type { ChallengeInfo } from '../lib/types';
 import { copyText, haptic, shareUrl } from '../lib/telegram';
+import { DuelShopModal } from '../components/DuelShopModal';
 
 type ExKey = 'push' | 'squat' | 'situp';
 type TabKey = 'duels' | 'challenges';
@@ -78,8 +79,9 @@ export function DuelPage({ go }: { go: (to: string) => void }) {
   const { t: tr, lang } = useI18n();
   const {
     profile, challenges, recentWorkouts, incomingChallenge, clearIncomingChallenge,
-    createChallenge, duelHistory, refresh, pushToast,
+    createChallenge, duelHistory, refresh, pushToast, duelTickets,
   } = useStore();
+  const [shopOpen, setShopOpen] = useState(false);
 
   const [tab, setTab] = useState<TabKey>(() => (incomingChallenge ? 'challenges' : 'duels'));
   const [ex, setEx] = useState<ExKey>('push');
@@ -257,7 +259,8 @@ export function DuelPage({ go }: { go: (to: string) => void }) {
       >
         <div className="col" style={{ minWidth: 0, flex: 1 }}>
           <div className="bold small" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            vs {h.opponentName || tr('auto.duel.opponentCapital', undefined, 'Соперник')}
+            vs {h.isBot ? tr('tickets.botName') : (h.opponentName || tr('auto.duel.opponentCapital', undefined, 'Соперник'))}
+            {h.isBot ? <span className="chip" style={{ marginLeft: 6, fontSize: 10, padding: '1px 6px', verticalAlign: 'middle' }}>{tr('tickets.botBadge')}</span> : null}
           </div>
           <div className="muted small" style={{ fontSize: 11 }}>
             {exName(h.ex || h.exercise || 'push', tr)} · {fmtDate(h.finishedAt || h.finished_at, dateLocale)}
@@ -370,17 +373,42 @@ export function DuelPage({ go }: { go: (to: string) => void }) {
             </div>
           </div>
 
+          <div className="card mt12" style={{ padding: '10px 12px' }}>
+            <div className="row between" style={{ alignItems: 'center', gap: 8 }}>
+              <span className="chip chip-gold">⚡ {tr('tickets.balanceChip', { n: duelTickets })}</span>
+              <button
+                type="button"
+                onClick={() => { haptic('light'); setShopOpen(true); }}
+                style={{ background: 'none', border: 'none', padding: 0, color: '#fcd34d', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}
+              >
+                {tr('tickets.buyTicketsBtn')}
+              </button>
+            </div>
+            <div className="muted small mt8" style={{ lineHeight: 1.4, fontSize: 11.5 }}>{tr('tickets.ruleShort')}</div>
+          </div>
+
           <button
             type="button"
             className="btn btn-primary btn-block mt12"
             style={{ fontSize: 17, flexDirection: 'column', gap: 5, padding: '18px 16px' }}
-            onClick={() => { haptic('medium'); go('/train?ex=' + ex + '&mode=ranked'); }}
+            onClick={() => {
+              haptic('medium');
+              if (duelTickets > 0) {
+                go('/train?ex=' + ex + '&mode=ranked');
+              } else {
+                setShopOpen(true);
+                pushToast(tr('tickets.noTicketsToast'), 'info');
+              }
+            }}
           >
             <span>{tr('duel.playNow')}</span>
             <span className="small" style={{ fontWeight: 700, color: 'rgba(8,38,18,0.82)' }}>
               {tr('duel.playNowSub')}
             </span>
           </button>
+          <div className="muted small center mt8" style={{ fontSize: 11.5, lineHeight: 1.4 }}>
+            {tr('tickets.botFallbackHint')}
+          </div>
 
           <button
             type="button"
@@ -632,6 +660,8 @@ export function DuelPage({ go }: { go: (to: string) => void }) {
           </div>
         </>
       )}
+
+      <DuelShopModal open={shopOpen} onClose={() => setShopOpen(false)} />
     </div>
   );
 }

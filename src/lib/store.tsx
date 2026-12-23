@@ -30,8 +30,13 @@ export interface StoreShape {
   calibrate: (push: number, squat: number, situp: number) => Promise<boolean>;
   saveSettings: (opts: { tz?: string; pushEnabled?: boolean; pushHour?: number }) => Promise<boolean>;
   claimChest: () => Promise<any | null>;
+  duelTickets: number;
+  startDuelSession: (args: { sessionId: string; ex: string; isBot?: boolean; botElo?: number }) => Promise<any>;
+  reportBotDuel: (args: { sessionId: string; ex: string; myScore: number; botScore: number; durationSec: number; surrender?: boolean }) => Promise<any | null>;
+  refundDuelTicket: (sessionId: string) => Promise<any | null>;
+  getDuelTickets: () => Promise<number | null>;
   recordWorkout: (args: { exercise: string; reps: number; bestSet: number; durationSec: number; context?: string; challengeCode?: string }, opts?: { silent?: boolean }) => Promise<WorkoutResult | null>;
-  reportDuel: (args: { room: string; ex: string; myScore: number; oppScore: number; oppPid?: string | null; submit?: boolean }) => Promise<any | null>;
+  reportDuel: (args: { room: string; ex: string; myScore: number; oppScore: number; oppPid?: string | null; submit?: boolean; sessionId?: string | null; settleTimeout?: boolean }) => Promise<any | null>;
   createChallenge: (workoutId: string) => Promise<ChallengeInfo | null>;
   getChallenge: (code: string) => Promise<ChallengeInfo | null>;
   getLeague: (opts?: { force?: boolean }) => Promise<LeagueData | null>;
@@ -382,17 +387,84 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return r as WorkoutResult;
   }, [wrapAction, applyProfile, handleAchievements, track]);
 
-  const reportDuel = useCallback(async (args: { room: string; ex: string; myScore: number; oppScore: number; oppPid?: string | null; submit?: boolean }) => {
+  const updateDuelTickets = useCallback((n: unknown) => {
+    if (typeof n === 'number' && Number.isFinite(n)) {
+      setProfile((prev) => (prev ? { ...prev, duelTickets: n } : prev));
+    }
+  }, []);
+
+  const startDuelSession = useCallback(async (args: { sessionId: string; ex: string; isBot?: boolean; botElo?: number }) => {
+    try {
+      const r: any = await apiCall('start_duel', {
+        sessionId: args.sessionId,
+        ex: args.ex,
+        isBot: args.isBot === true,
+        botElo: Math.round(Number(args.botElo) || 1000),
+      });
+      if (typeof r?.duelTickets === 'number') updateDuelTickets(r.duelTickets);
+      return r;
+    } catch {
+      return { ok: false, error: 'network' };
+    }
+  }, [updateDuelTickets]);
+
+  const reportBotDuel = useCallback(async (args: { sessionId: string; ex: string; myScore: number; botScore: number; durationSec: number; surrender?: boolean }) => {
+    try {
+      const r: any = await apiCall('finish_bot_duel', {
+        sessionId: args.sessionId,
+        ex: args.ex,
+        myScore: args.myScore,
+        botScore: args.botScore,
+        durationSec: args.durationSec,
+        surrender: args.surrender === true,
+      });
+      if (r?.profile) applyProfile(r.profile);
+      if (typeof r?.duelTickets === 'number') updateDuelTickets(r.duelTickets);
+      if (r?.ok) duelHistoryCacheRef.current = null;
+      return r;
+    } catch {
+      return null;
+    }
+  }, [updateDuelTickets]);
+
+  const refundDuelTicket = useCallback(async (sessionId: string) => {
+    try {
+      const r: any = await apiCall('settle_duel_ticket', { sessionId });
+      if (typeof r?.duelTickets === 'number') updateDuelTickets(r.duelTickets);
+      return r;
+    } catch {
+      return null;
+    }
+  }, [updateDuelTickets]);
+
+  const getDuelTickets = useCallback(async (): Promise<number | null> => {
+    try {
+      const r: any = await apiCall('get_duel_tickets', {});
+      if (r && typeof r.duelTickets === 'number' && Number.isFinite(r.duelTickets)) {
+        updateDuelTickets(r.duelTickets);
+        return r.duelTickets;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, [updateDuelTickets]);
+
+  const reportDuel = useCallback(async (args: { room: string; ex: string; myScore: number; oppScore: number; oppPid?: string | null; submit?: boolean; sessionId?: string | null; settleTimeout?: boolean }) => {
     try {
       const r: any = await apiCall('report_duel', {
         room: args.room, ex: args.ex, myScore: args.myScore, oppScore: args.oppScore,
         oppPid: args.oppPid || null, submit: args.submit !== false,
+        sessionId: args.sessionId ?? null, settleTimeout: args.settleTimeout === true,
       });
-      if (r?.profile) applyProfile(r.profile);
+      if (r?.profile) {
+        applyProfile(typeof r.duelTickets === 'number' ? { ...r.profile, duelTickets: r.duelTickets } : r.profile);
+      }
+      if (typeof r?.duelTickets === 'number') updateDuelTickets(r.duelTickets);
       if (r?.applied === true || (r?.ok && args.submit !== false)) duelHistoryCacheRef.current = null;
       return r;
     } catch { return null; }
-  }, [applyProfile]);
+  }, [applyProfile, updateDuelTickets]);
 
   const createChallenge = useCallback(async (workoutId: string) => {
     const r = await wrapAction(() => apiCall('create_challenge', { workoutId }));
@@ -479,13 +551,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     clearIncomingChallenge: () => setIncomingChallenge(null),
     claimQuest, buyFreeze, useRecovery, calibrate, saveSettings,
     claimChest, recordWorkout, reportDuel, createChallenge, getChallenge, getLeague, duelHistory,
+    duelTickets: profile ? (profile.duelTickets ?? 3) : 3,
+    startDuelSession, reportBotDuel, refundDuelTicket, getDuelTickets,
     refresh, toasts, pushToast, dismissToast, celebration, setCelebration,
     mascotLine, mascotMood, mascotSay, track,
   }), [
     ready, offline, error, profile, quests, unlockedAchievements,
     weekActiveDays, weekChestReady, weekChestClaimed, weekStart, recentWorkouts, challenges, incomingChallenge,
     claimQuest, buyFreeze, useRecovery, calibrate, saveSettings, claimChest,
-    recordWorkout, reportDuel, createChallenge, getChallenge, getLeague, duelHistory, refresh,
+    recordWorkout, reportDuel, createChallenge, getChallenge, getLeague, duelHistory,
+    startDuelSession, reportBotDuel, refundDuelTicket, getDuelTickets, refresh,
     toasts, pushToast, dismissToast, celebration, mascotLine, mascotMood, mascotSay, track,
   ]);
 

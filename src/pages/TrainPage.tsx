@@ -13,6 +13,7 @@ import { enqueuePendingWorkout, flushPendingWorkouts, getPendingWorkouts, remove
 import { CameraGuide } from './CameraGuide';
 import { useI18n, SPEECH_LANG } from '../lib/i18n';
 import type { LangCode } from '../lib/i18n';
+import { DuelShopModal } from '../components/DuelShopModal';
 
 type ExerciseKey = 'push' | 'squat' | 'situp';
 type Mode = 'free' | 'daily' | 'duel' | 'ranked' | 'challenge';
@@ -51,6 +52,9 @@ interface DuelResultState {
   eloFailed: boolean;
   delta?: number;
   newElo?: number;
+  isBot?: boolean;
+  ticketsLeft?: number;
+  ticketsDelta?: number;
 }
 
 interface FlyingEmoji {
@@ -119,6 +123,58 @@ function getMyElo(profile: ReturnType<typeof useStore>['profile'], ex: ExerciseK
   if (ex === 'squat') return profile.eloSquat ?? profile.elo ?? 1000;
   if (ex === 'situp') return profile.eloSitup ?? profile.elo ?? 1000;
   return profile.eloPush ?? profile.elo ?? 1000;
+}
+
+function clampNum(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function genUuid(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  } catch {}
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === 'x' ? r : ((r & 0x3) | 0x8)).toString(16);
+  });
+}
+
+function computeBotElo(myElo: number, level: number): number {
+  const lv = clampNum(Number(level) || 1, 1, 40);
+  const effective = myElo * 0.8 + (1000 + (lv - 1) * 14) * 0.2;
+  return clampNum(Math.round(effective + (Math.random() * 110 - 40)), 500, 2400);
+}
+
+function buildBotSchedule(ex: string, botElo: number, level: number): number[] {
+  const lv = clampNum(Number(level) || 1, 1, 40);
+  const eloMix = botElo * 0.85 + (1000 + (lv - 1) * 14) * 0.15;
+  let base: number;
+  if (ex === 'squat') base = clampNum(Math.round(12 + (eloMix - 700) * 0.038), 14, 85);
+  else if (ex === 'situp') base = clampNum(Math.round(8 + (eloMix - 700) * 0.026), 10, 55);
+  else base = clampNum(Math.round(8 + (eloMix - 700) * 0.028), 10, 60);
+  const target = Math.max(5, Math.round(base * (1 + (Math.random() * 0.2 - 0.1))));
+
+  const startAt = 1800 + Math.random() * 1200;
+  const endAt = 57000 + Math.random() * 500;
+  const weights: number[] = [];
+  for (let k = 0; k < target; k++) {
+    const u = k / Math.max(1, target - 1);
+    weights.push(1 + 0.32 * Math.pow(u, 1.12) + (Math.random() * 0.26 - 0.13));
+  }
+  const sumW = weights.reduce((a, b) => a + b, 0);
+  const span = endAt - startAt;
+  const raw: number[] = [];
+  let acc = startAt;
+  for (let k = 0; k < target; k++) {
+    raw.push(acc);
+    acc += (span / sumW) * weights[k];
+  }
+  for (let k = 1; k < raw.length; k++) raw[k] = Math.max(raw[k], raw[k - 1] + 900);
+  if (raw[raw.length - 1] > 57500) {
+    const even = (57500 - startAt) / Math.max(1, raw.length - 1);
+    return raw.map((_, k) => Math.round(startAt + even * k));
+  }
+  return raw.map((v) => Math.round(v));
 }
 
 function camErrorText(err: unknown, trFn: (key: string, params?: Record<string, string | number>, defaultValue?: string) => string): string {
@@ -248,6 +304,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   trRef.current = tr;
   const {
     profile, quests, challenges, getChallenge, recordWorkout, reportDuel, createChallenge, claimQuest, calibrate, mascotSay, track, pushToast,
+    duelTickets, startDuelSession, reportBotDuel, refundDuelTicket,
   } = useStore();
   const challengesLiveRef = useRef(challenges);
   challengesLiveRef.current = challenges;
@@ -338,6 +395,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const [searching, setSearching] = useState(false);
   const [searchElapsed, setSearchElapsed] = useState(0);
   const [searchAttempt, setSearchAttempt] = useState(0);
+  const [shopOpen, setShopOpen] = useState(false);
+  const [isBotMatch, setIsBotMatch] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -416,6 +475,13 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const searchingRef = useRef(false);
   const tempPeerRef = useRef<Peer | null>(null);
   const reconnectRoomRef = useRef<(() => void) | null>(null);
+  const botMatchRef = useRef(false);
+  const botScheduleRef = useRef<number[]>([]);
+  const botRepIdxRef = useRef(0);
+  const botStartInflightRef = useRef(false);
+  const ticketSessionIdRef = useRef<string | null>(null);
+  const ticketSessionPromiseRef = useRef<Promise<any> | null>(null);
+  const startBotMatchRef = useRef<() => Promise<void>>(async () => {});
 
   const itRef = useRef<(fromRemote?: boolean) => void>(() => {});
   const setupConnRef = useRef<(conn: DataConnection, roomKeyHint?: string) => void>(() => {});
@@ -859,6 +925,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       destroyConnAndPeer();
       setOppConnected(false);
       setOppName('');
+      botMatchRef.current = false;
+      setIsBotMatch(false);
+      botScheduleRef.current = [];
+      botRepIdxRef.current = 0;
+      ticketSessionIdRef.current = null;
+      ticketSessionPromiseRef.current = null;
     }
     resetLocalCounter();
     setDuelResult(null);
@@ -897,6 +969,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     if (peerRef.current && !connRef.current) {
       try { peerRef.current.destroy(); } catch { /* ignore */ }
       peerRef.current = null;
+    }
+    if (!botMatchRef.current && roundPhaseRef.current === 'idle') {
+      ticketSessionIdRef.current = null;
+      ticketSessionPromiseRef.current = null;
     }
     setStatusText(trRef.current('auto.train.searchStopped', undefined, 'Поиск соперника остановлен'));
   }, [clearSearchClock, destroyConnAndPeer]);
@@ -1126,6 +1202,17 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       return;
     }
     if (phase === 'active') {
+      if (botMatchRef.current && botScheduleRef.current.length > 0) {
+        const elapsed = Math.max(0, Math.min(60000, nowPerf - activeStartPerfRef.current));
+        const sched = botScheduleRef.current;
+        let nextIdx = botRepIdxRef.current;
+        while (nextIdx < sched.length && sched[nextIdx] <= elapsed) nextIdx++;
+        if (nextIdx !== botRepIdxRef.current) {
+          botRepIdxRef.current = nextIdx;
+          oppRepsRef.current = nextIdx;
+          setOppReps(nextIdx);
+        }
+      }
       if (nowPerf >= roundEndPerfRef.current) {
         sendPeer({ t: 'final', n: myRepsRef.current });
         setRoundPhaseBoth('finished');
@@ -1159,11 +1246,13 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const it = useCallback((fromRemote = false) => {
     if (roundPhaseRef.current === 'countdown' || roundPhaseRef.current === 'active') return;
     const duelLike = modeRef.current === 'duel' || modeRef.current === 'ranked';
+    const isBotRound = botMatchRef.current === true;
     const connOpen = Boolean(connRef.current?.open);
-    if (duelLike && !connOpen) {
+    if (duelLike && !connOpen && !isBotRound) {
       setStatusText(trRef.current('auto.train.connectToDuelFirst', undefined, 'Подключись к сопернику, чтобы начать дуэль'));
       return;
     }
+    if (isBotRound) botRepIdxRef.current = 0;
     if (!cameraOnRef.current && !fromRemote) {
       setStatusText(trRef.current('auto.train.enableCamForBody', undefined, 'Сначала включи камеру — Огурчик должен видеть тело'));
       pushToast(trRef.current('auto.train.enableCamBeforeRound', undefined, 'Включи камеру перед стартом раунда'), 'warn');
@@ -1171,6 +1260,11 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     }
     if (!cameraOnRef.current && fromRemote) {
       pushToast(trRef.current('auto.train.roundStartsEnableCam', undefined, 'Раунд стартует! Быстрее включи камеру'), 'warn');
+    }
+    if (modeRef.current === 'ranked' && !isBotRound && !ticketSessionPromiseRef.current) {
+      const sid = genUuid();
+      ticketSessionIdRef.current = sid;
+      ticketSessionPromiseRef.current = startDuelSession({ sessionId: sid, ex: exRef.current, isBot: false });
     }
     unlockAudio();
     clearRoundTimers();
@@ -1206,7 +1300,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     if (duelLike && isHostRoundRef.current) sendPeer({ t: 'start', ex: exRef.current });
     playTone(640, 640, 0.07, 0.14);
     speak('5');
-  }, [clearEloPoll, clearRoundTimers, pushHud, pushToast, sendPeer, setRoundPhaseBoth, speak, unlockAudio]);
+  }, [clearEloPoll, clearRoundTimers, pushHud, pushToast, sendPeer, setRoundPhaseBoth, speak, startDuelSession, unlockAudio]);
   itRef.current = it;
 
   // Expose host start without sending duplicate start from guest auto actions
@@ -1227,6 +1321,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
     const myScore = Math.max(0, myRepsRef.current | 0);
     const oppScore = Math.max(0, oppRepsRef.current | 0);
+    const wasBot = botMatchRef.current;
     let outcome: 'win' | 'lose' | 'draw';
     if (opts?.forcedOutcome) outcome = opts.forcedOutcome;
     else outcome = myScore > oppScore ? 'win' : myScore < oppScore ? 'lose' : 'draw';
@@ -1259,6 +1354,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setDuelResult({
       outcome, title, subtitle: opts?.reason === 'disconnect' ? subtitle : tr('auto.train.techPctSuffix', { sub: subtitle, q: quality }, '{sub} · техника {q}%'),
       myScore, oppScore, confirmed: false, eloPending: true, eloFailed: false,
+      isBot: wasBot,
     });
     if (outcome === 'win') { mascotSay('win'); haptic('success'); } else if (outcome === 'lose') { mascotSay('lose'); }
 
@@ -1271,12 +1367,24 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     }
 
     const roomKey = roomKeyRef.current || sanitizeRoomKey('goypadal-' + roomCode);
-    const args = { room: roomKey, ex: exNow, myScore, oppScore, oppPid: oppPidRef.current || undefined };
+    const isRankedNow = modeRef.current === 'ranked';
+    const sid = isRankedNow ? ticketSessionIdRef.current : null;
+    const args = {
+      room: roomKey, ex: exNow, myScore, oppScore, oppPid: oppPidRef.current || undefined,
+      sessionId: sid, settleTimeout: opts?.reason === 'disconnect' || opts?.reason === 'surrender_me',
+    };
     const applyServer = (r: any) => {
-      if (unmountedRef.current) return;
+      if (unmountedRef.current) return false;
       if (r?.applied === true) {
         clearEloPoll();
-        setDuelResult((prev) => prev ? { ...prev, confirmed: true, eloPending: false, delta: Number(r.delta) || 0, newElo: Number(r.newElo) || undefined } : prev);
+        setDuelResult((prev) => prev ? {
+          ...prev,
+          confirmed: true, eloPending: false, eloFailed: false,
+          delta: Number(r.delta) || 0,
+          newElo: Number(r.newElo) || undefined,
+          ticketsLeft: typeof r.duelTickets === 'number' ? r.duelTickets : prev.ticketsLeft,
+          ticketsDelta: typeof r.ticketsDelta === 'number' ? r.ticketsDelta : prev.ticketsDelta,
+        } : prev);
         return true;
       }
       if (r?.disputed) {
@@ -1285,6 +1393,42 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         return true;
       }
       return false;
+    };
+
+    if (wasBot) {
+      const isSurrender = Boolean(opts?.reason?.startsWith('surrender') && opts?.reason !== 'surrender_opp');
+      const botArgs = {
+        sessionId: ticketSessionIdRef.current || '',
+        ex: exNow, myScore, botScore: oppScore, durationSec, surrender: isSurrender,
+      };
+      reportBotDuel(botArgs).then((r: any) => {
+        if (applyServer(r)) return;
+        setTimeout(() => {
+          if (unmountedRef.current) return;
+          reportBotDuel(botArgs).then((r2: any) => {
+            if (!applyServer(r2) && !unmountedRef.current) {
+              setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+            }
+          }).catch(() => {
+            if (!unmountedRef.current) setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+          });
+        }, 1600);
+      }).catch(() => {
+        if (!unmountedRef.current) setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+      });
+      return;
+    }
+
+    const failWithRefund = () => {
+      if (unmountedRef.current) return;
+      setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+      if (sid) {
+        void refundDuelTicket(sid).then((rr: any) => {
+          if (rr && typeof rr.duelTickets === 'number' && !unmountedRef.current) {
+            setDuelResult((prev) => prev ? { ...prev, ticketsLeft: rr.duelTickets } : prev);
+          }
+        });
+      }
     };
 
     reportDuel({ ...args, submit: true }).then((r) => {
@@ -1307,7 +1451,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             tries++;
             if (tries >= delays.length) {
               clearEloPoll();
-              setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+              failWithRefund();
               return;
             }
             scheduleNext(delays[tries] - delays[tries - 1]);
@@ -1315,16 +1459,16 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             tries++;
             if (tries >= delays.length) {
               clearEloPoll();
-              setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+              failWithRefund();
             } else scheduleNext(3000);
           });
         };
         scheduleNext(delays[0]);
       } else {
-        setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+        failWithRefund();
       }
     }).catch(() => {
-      setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+      failWithRefund();
     });
   };
 
@@ -1420,7 +1564,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     const hadConn = Boolean(connRef.current?.open);
     if (hadConn) sendPeer({ t: 'surrender', n: myRepsRef.current });
     sendPeer({ t: 'final', n: myRepsRef.current });
-    finalizeRoundRef.current({ forcedOutcome: 'lose', reason: hadConn ? 'surrender_me' : 'surrender_me_offline' });
+    const isSurrenderReason = hadConn || botMatchRef.current;
+    finalizeRoundRef.current({ forcedOutcome: 'lose', reason: isSurrenderReason ? 'surrender_me' : 'surrender_me_offline' });
   };
 
   const guestReady = () => {
@@ -1437,9 +1582,87 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     spawnEmoji(e);
   };
 
+  const startBotMatch = useCallback(async () => {
+    if (botMatchRef.current || botStartInflightRef.current || unmountedRef.current) return;
+    if (modeRef.current !== 'ranked') return;
+    if ((profileRef.current?.duelTickets ?? 0) <= 0) {
+      cancelSearch();
+      setShopOpen(true);
+      pushToast(trRef.current('tickets.noTicketsToast'), 'info');
+      return;
+    }
+    botStartInflightRef.current = true;
+    try {
+      searchCancelRef.current = true;
+      clearSearchClock();
+      const tp = tempPeerRef.current;
+      tempPeerRef.current = null;
+      if (tp && tp !== peerRef.current) { try { tp.destroy(); } catch { /* ignore */ } }
+      destroyConnAndPeer();
+      searchingRef.current = false;
+      setSearching(false);
+      setConnState('idle');
+
+      const botElo = computeBotElo(myEloRef.current, profileRef.current?.level ?? 1);
+      botScheduleRef.current = buildBotSchedule(exRef.current, botElo, profileRef.current?.level ?? 1);
+      botRepIdxRef.current = 0;
+      const sessionId = genUuid();
+
+      const r: any = await startDuelSession({ sessionId, ex: exRef.current, isBot: true, botElo });
+      if (unmountedRef.current) return;
+      if (!r || !r.ok) {
+        if (r?.error === 'no_duel_tickets') {
+          setShopOpen(true);
+          pushToast(trRef.current('tickets.noTicketsToast'), 'info');
+        } else {
+          pushToast(trRef.current('common.networkError'), 'warn');
+        }
+        setRoundPhaseBoth('idle');
+        return;
+      }
+
+      ticketSessionIdRef.current = r.sessionId || sessionId;
+      ticketSessionPromiseRef.current = null;
+      botMatchRef.current = true;
+      setIsBotMatch(true);
+      roomKeyRef.current = sanitizeRoomKey('bot-' + sessionId);
+      oppPidRef.current = null;
+      oppRepsRef.current = 0;
+      oppFinishedRef.current = false;
+      setOppReps(0);
+      setOppReady(true);
+      setOppElo(botElo);
+      const botName = trRef.current('tickets.botName', undefined, 'Бот Огурчик');
+      setOppName(botName);
+      roleRef.current = null;
+      isHostRoundRef.current = true;
+      setIsHostInRound(true);
+      setOppConnected(true);
+      setConnState('connected');
+      setStatusText(trRef.current('tickets.botStatus', { name: botName }, 'Соперник не найден за 90 с — сразись с {name}!'));
+      resetLocalCounter();
+      setRoundPhaseBoth('idle');
+      setDuelResult(null);
+
+      if (!cameraOnRef.current) {
+        const camOk = await startCamera();
+        if (!camOk || unmountedRef.current) return;
+      }
+      itRef.current();
+    } finally {
+      botStartInflightRef.current = false;
+    }
+  }, [cancelSearch, clearSearchClock, destroyConnAndPeer, pushToast, resetLocalCounter, setRoundPhaseBoth, startCamera, startDuelSession]);
+  startBotMatchRef.current = startBotMatch;
+
   // Ranked matchmaking: probe buckets -> queue host -> expand ELO spread
   const startSearch = useCallback(async () => {
     if (searchingRef.current || unmountedRef.current) return;
+    if ((profileRef.current?.duelTickets ?? 0) <= 0) {
+      setShopOpen(true);
+      pushToast(trRef.current('tickets.noTicketsToast'), 'info');
+      return;
+    }
     if (!cameraOnRef.current) {
       setStatusText(trRef.current('auto.train.enableCamForRanked', undefined, 'Сначала включи камеру — в рейтинг играют только с подсчётом'));
       return;
@@ -1456,6 +1679,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setOppReps(0);
     oppRepsRef.current = 0;
     roomKeyRef.current = '';
+    botMatchRef.current = false;
+    setIsBotMatch(false);
+    botScheduleRef.current = [];
+    botRepIdxRef.current = 0;
+    ticketSessionIdRef.current = null;
+    ticketSessionPromiseRef.current = null;
 
     const searchEx = exRef.current;
     const myElo = myEloRef.current;
@@ -1463,6 +1692,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     const B = Math.max(0, Math.floor(myElo / 150));
     let rd = 0;
     let found = false;
+    let botTriggered = false;
 
     searchCancelRef.current = false;
     searchingRef.current = true;
@@ -1471,7 +1701,14 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setSearchElapsed(0);
     clearSearchClock();
     const startedMs = Date.now();
-    searchClockRef.current = setInterval(() => setSearchElapsed(Math.floor((Date.now() - startedMs) / 1000)), 500);
+    searchClockRef.current = setInterval(() => {
+      setSearchElapsed(Math.floor((Date.now() - startedMs) / 1000));
+      if (!botTriggered && Date.now() - startedMs >= 90000) {
+        if (searchCancelRef.current || botMatchRef.current || found || connRef.current?.open || modeRef.current !== 'ranked') return;
+        botTriggered = true;
+        void startBotMatchRef.current();
+      }
+    }, 500);
     setStatusText(trRef.current('auto.train.searchingLevel', undefined, 'Ищем соперника твоего уровня…'));
 
     const cancelled = () => searchCancelRef.current || unmountedRef.current || modeRef.current !== 'ranked';
@@ -1604,7 +1841,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       searchingRef.current = false;
       setSearching(false);
     }
-  }, [clearRoundTimers, clearSearchClock, destroyConnAndPeer, pushHud, resetLocalCounter, setRoundPhaseBoth, unlockAudio]);
+  }, [clearRoundTimers, clearSearchClock, destroyConnAndPeer, pushToast, resetLocalCounter, setRoundPhaseBoth, unlockAudio]);
 
   const prepareAnotherRound = () => {
     clearRoundTimers();
@@ -1616,6 +1853,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setTimeLeft(60);
     setCountdownNum(null);
     setSurrenderConfirm(false);
+    botMatchRef.current = false;
+    setIsBotMatch(false);
+    botScheduleRef.current = [];
+    botRepIdxRef.current = 0;
+    ticketSessionIdRef.current = null;
+    ticketSessionPromiseRef.current = null;
     resetLocalCounter();
     setRoundPhaseBoth('idle');
     sendPeer({ t: 'n', n: 0 });
@@ -2079,7 +2322,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                 <span className="chip chip-gold" style={{ fontSize: 14, padding: '4px 10px' }}>
                   {roundPhase === 'countdown' ? tr('auto.train.startInSec', { n: countdownNum || 5 }, 'Старт через {n}') : `${timeLeft} ${tr('common.sec')}`}
                 </span>
-                <span><b style={{ fontSize: 20, color: '#38bdf8' }}>{oppReps}</b> · {oppDisplayName}{oppElo ? ` (${oppElo})` : ''}</span>
+                <span>
+                  <b style={{ fontSize: 20, color: '#38bdf8' }}>{oppReps}</b> · {oppDisplayName}{oppElo ? ` (${oppElo})` : ''}
+                  {isBotMatch && <span className="chip chip-blue" style={{ marginLeft: 5, fontSize: 10, padding: '1px 6px' }}>{tr('tickets.botBadge')}</span>}
+                </span>
               </div>
               <div className="row mt8" style={{ height: 12, background: '#0f172a', borderRadius: 99, overflow: 'hidden', gap: 0 }}>
                 <div style={{ width: `${ropePct}%`, height: '100%', background: 'linear-gradient(90deg,#16a34a,#4ade80)', transition: 'width .25s ease' }} />
@@ -2222,6 +2468,13 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             <Mascot size={116} mood="hype" line={tr('auto.train.rankedMascotLine', undefined, 'Готов к честному бою на рейтинг? Камера следит за техникой — побеждает сильнейший!')} />
             <div className="h2 mt8">{tr('train.rankedTitle', { ex: exNameOf(ex) })}</div>
             <div className="small muted mt8">{tr('auto.train.yourEloRating', { elo: myElo }, 'Твой рейтинг: {elo} ELO')}{tier ? ` · ${tierName}` : ''}</div>
+            <div className="row center mt8" style={{ justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span className="chip chip-gold">⚡ {tr('tickets.balanceChip', { n: duelTickets })}</span>
+              <button type="button" className="btn btn-outline btn-sm" style={{ padding: '5px 10px', fontSize: 12 }} onClick={() => { haptic('light'); setShopOpen(true); }}>
+                {tr('tickets.buyTicketsBtn')}
+              </button>
+            </div>
+            <div className="small muted mt8" style={{ fontSize: 11.5, lineHeight: 1.4 }}>{tr('tickets.botFallbackHint')}</div>
             {camError && !cameraOn && <div className="small mt8" style={{ color: '#fca5a5' }}>{camError}</div>}
             <button
               className="btn btn-gold btn-block mt12"
@@ -2302,6 +2555,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             <div style={{ flex: 1, minWidth: 0 }}>
               <div className="bold" style={{ fontSize: 16 }}>{tr('auto.train.searchingLevel', undefined, 'Ищем соперника твоего уровня…')}</div>
               <div className="small muted mt8">{tr('auto.train.searchElapsedInfo', { s: searchElapsed, n: searchAttempt + 1 }, 'Прошло {s} с · попытка {n}')}</div>
+              <div className="small mt8" style={{ color: '#fcd34d' }}>{tr('tickets.botCountdown', { s: Math.max(0, 90 - searchElapsed) })}</div>
               {searchAttempt >= 1 && <div className="small mt8" style={{ color: '#fcd34d' }}>{tr('auto.train.wideningSearch', undefined, 'Расширяю поиск рейтинга')}</div>}
             </div>
           </div>
@@ -2536,24 +2790,76 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             )}
           </div>
 
+          {mode === 'ranked' && (
+            <div className="card mt12" style={{ padding: '10px 12px', background: 'rgba(251,191,36,.06)', border: '1px solid rgba(251,191,36,.28)' }}>
+              {!duelResult.eloPending && (
+                <div className="small bold" style={{ color: duelResult.outcome === 'win' ? '#4ade80' : duelResult.outcome === 'lose' ? '#fca5a5' : '#fcd34d' }}>
+                  {duelResult.outcome === 'win' ? tr('tickets.settleWin') : duelResult.outcome === 'draw' ? tr('tickets.settleDraw') : tr('tickets.settleLose')}
+                </div>
+              )}
+              <div className="small muted mt8" style={{ marginTop: duelResult.eloPending ? 0 : 6 }}>
+                {tr('tickets.balanceNow', { n: duelResult.ticketsLeft ?? duelTickets })}
+              </div>
+            </div>
+          )}
+
           <div className="col mt16" style={{ gap: 8 }}>
             {mode === 'ranked' ? (
               <>
-                <button className="btn btn-gold btn-block" onClick={() => { prepareAnotherRound(); void startSearch(); }}>{tr('auto.train.findNewOpponent', undefined, 'Найти нового соперника')}</button>
-                <button className="btn btn-primary btn-block" onClick={prepareAnotherRound}>{tr('auto.train.stayAndPlayMore', undefined, 'Остаться и сыграть ещё')}</button>
+                {((duelResult.ticketsLeft ?? duelTickets) > 0) ? (
+                  <>
+                    <button
+                      className="btn btn-gold btn-block"
+                      onClick={() => {
+                        clearRoundTimers();
+                        destroyConnAndPeer();
+                        setOppConnected(false);
+                        setConnState('idle');
+                        setOppName('');
+                        setOppElo(null);
+                        prepareAnotherRound();
+                        void startSearch();
+                      }}
+                    >
+                      {tr('tickets.playAgainTicket')}
+                    </button>
+                    {duelResult.isBot && (
+                      <button
+                        className="btn btn-secondary btn-block"
+                        onClick={() => {
+                          clearRoundTimers();
+                          prepareAnotherRound();
+                          void startBotMatchRef.current();
+                        }}
+                      >
+                        {tr('tickets.rematchBot')}
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <button className="btn btn-gold btn-block" onClick={() => { haptic('light'); setShopOpen(true); }}>
+                    {tr('tickets.buyToPlay')}
+                  </button>
+                )}
               </>
             ) : (
               <button className="btn btn-primary btn-block" onClick={prepareAnotherRound}>{tr('auto.train.anotherRound', undefined, 'Ещё раунд')}</button>
             )}
             <div className="row" style={{ gap: 8 }}>
-              <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={() => go(mode === 'duel' ? '/duel' : '/')}>
-                {mode === 'duel' ? tr('auto.train.toDuelWithFriend', undefined, 'В дуэль с другом') : tr('train.toHome')}
+              <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={() => { destroyConnAndPeer(); go('/duel'); }}>
+                {tr('auto.train.toDuelWithFriend', undefined, 'В дуэль с другом')}
               </button>
               <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={() => go('/')}>{tr('train.toHome')}</button>
             </div>
           </div>
         </ModalShell>
       )}
+
+      <DuelShopModal
+        open={shopOpen}
+        onClose={() => setShopOpen(false)}
+        onBalanceChange={(n) => setDuelResult((prev) => (prev ? { ...prev, ticketsLeft: n } : prev))}
+      />
     </div>
   );
 }

@@ -31,6 +31,7 @@ export interface Profile {
   botStarted: boolean;
   leagueTier: number;
   weekChestClaimed: string | null;
+  duelTickets: number;
 }
 
 export interface Quest {

@@ -104,6 +104,25 @@ export function openTelegramLink(url: string) {
   openExternal(url);
 }
 
+export function openInvoice(url: string): Promise<'paid' | 'cancelled' | 'failed' | 'unsupported'> {
+  const tg = getTg();
+  try {
+    if (!tg || typeof tg.openInvoice !== 'function') return Promise.resolve('unsupported');
+    return new Promise((resolve) => {
+      try {
+        tg.openInvoice(url, (status: string) => {
+          if (status === 'paid' || status === 'cancelled' || status === 'failed') resolve(status);
+          else resolve('failed');
+        });
+      } catch {
+        resolve('unsupported');
+      }
+    });
+  } catch {
+    return Promise.resolve('unsupported');
+  }
+}
+
 export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);

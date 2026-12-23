@@ -8,7 +8,58 @@ Deno.serve(async (req: Request) => {
   }
   try {
     const update = await req.json();
+    const token = await getSecret('bot_token');
+
+    const pre = update?.pre_checkout_query;
+    if (pre && pre.id && pre.from?.id) {
+      const { data: valid } = await admin().rpc('pb_check_pre_checkout', {
+        p_payload: String(pre.invoice_payload || ''),
+        p_amount: Number(pre.total_amount) || 0,
+        p_currency: String(pre.currency || ''),
+        p_tg_id: Number(pre.from.id),
+      });
+      if (token) {
+        await fetch(`https://api.telegram.org/bot${token}/answerPreCheckoutQuery`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            pre_checkout_query_id: pre.id,
+            ok: valid === true,
+            ...(valid === true ? {} : { error_message: 'Счёт недействителен или уже оплачен. Создай новый в приложении.' }),
+          }),
+        });
+      }
+      return new Response('ok');
+    }
+
     const msg = update?.message;
+    if (msg && msg.chat?.type === 'private' && msg.from && msg.successful_payment) {
+      const pay = msg.successful_payment;
+      if (pay.currency === 'XTR' && typeof pay.invoice_payload === 'string' && pay.invoice_payload.startsWith('duel_')) {
+        const { data: r } = await admin().rpc('pb_credit_duel_payment', {
+          p_payload: pay.invoice_payload,
+          p_charge_id: String(pay.telegram_payment_charge_id || ''),
+          p_tg_id: Number(msg.from.id),
+        });
+        if (token && r?.ok) {
+          const text = r.already
+            ? 'Оплата уже учтена — попытки на твоём счету!'
+            : `⭐ Оплата прошла! Начислено <b>+${r.tickets}</b> попыток дуэлей.\nСейчас в запасе: <b>${r.duelTickets}</b>. Победа даёт ещё +1 бонусную попытку!`;
+          await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: msg.chat.id, text, parse_mode: 'HTML',
+              reply_markup: { inline_keyboard: [[{ text: '⚡ Сыграть дуэль', web_app: { url: `${APP_URL}#/duel` } }]] },
+            }),
+          });
+        } else {
+          console.error('duel payment credit failed', JSON.stringify(r));
+        }
+      }
+      return new Response('ok');
+    }
+
     if (msg && msg.chat?.type === 'private' && msg.from && msg.text) {
       const from = msg.from;
       const db = admin();

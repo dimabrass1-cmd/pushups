@@ -38,6 +38,7 @@ function cleanErr(e: unknown): string {
     'not_enough_coins', 'already_owned', 'not_for_sale', 'freeze_full', 'already_done', 'already_recovery',
     'recovery_limit', 'chest_not_ready', 'chest_already_claimed', 'already claimed', 'quest not complete',
     'quest not found', 'challenge_limit', 'workout not found', 'bad duration', 'bad reps', 'not_a_participant',
+    'no_duel_tickets', 'bad session', 'bad result', 'bad room', 'bad ex',
   ];
   for (const k of known) if (msg.includes(k)) return k;
   return 'server_error';
@@ -235,17 +236,80 @@ Deno.serve(async (req: Request) => {
       }
       case 'report_duel': {
         const oppPid = body.oppPid && UUID_RE.test(String(body.oppPid)) ? String(body.oppPid) : null;
+        const sessionId = body.sessionId && UUID_RE.test(String(body.sessionId)) ? String(body.sessionId) : null;
         return await sendRpc('pb_report_duel', {
           p_user: uid, p_room: String(body.room || ''), p_ex: String(body.ex || 'push'),
           p_my_score: Number(body.myScore) || 0, p_opp_score: Number(body.oppScore) || 0,
           p_opp_pid: oppPid, p_submit: body.submit !== false,
+          p_session_id: sessionId, p_settle_timeout: body.settleTimeout === true,
         });
       }
+      case 'start_duel': {
+        const sessionId = body.sessionId && UUID_RE.test(String(body.sessionId)) ? String(body.sessionId) : null;
+        if (!sessionId) return Response.json({ ok: false, error: 'bad session' }, { headers: CORS });
+        return await sendRpc('pb_duel_start', {
+          p_user: uid, p_session_id: sessionId, p_ex: String(body.ex || 'push'),
+          p_is_bot: body.isBot === true, p_bot_elo: Math.round(Number(body.botElo) || 1000),
+        });
+      }
+      case 'finish_bot_duel': {
+        const sessionId = body.sessionId && UUID_RE.test(String(body.sessionId)) ? String(body.sessionId) : null;
+        if (!sessionId) return Response.json({ ok: false, error: 'bad session' }, { headers: CORS });
+        return await sendRpc('pb_finish_bot_duel', {
+          p_user: uid, p_session_id: sessionId, p_ex: String(body.ex || 'push'),
+          p_my_score: Math.round(Number(body.myScore) || 0), p_opp_score: Math.round(Number(body.botScore) || 0),
+          p_duration_sec: Math.max(0, Math.min(600, Number(body.durationSec) || 0)), p_surrender: body.surrender === true,
+        });
+      }
+      case 'settle_duel_ticket': {
+        const sessionId = body.sessionId && UUID_RE.test(String(body.sessionId)) ? String(body.sessionId) : null;
+        if (!sessionId) return Response.json({ ok: false, error: 'bad session' }, { headers: CORS });
+        return await sendRpc('pb_refund_duel_ticket', { p_session_id: sessionId, p_uid: uid });
+      }
+      case 'get_duel_tickets': {
+        const { data: t } = await db.rpc('pb_ensure_duel_tickets', { p_uid: uid });
+        return Response.json({ ok: true, duelTickets: Number(t ?? 0) }, { headers: CORS });
+      }
+      case 'create_duel_invoice': {
+        const pack = Number(body.pack) === 15 ? 15 : 5;
+        const tickets = pack;
+        const stars = pack === 15 ? 120 : 50;
+        const payload = 'duel_' + crypto.randomUUID().replace(/-/g, '');
+        const { error: insErr } = await db.from('duel_invoices').insert({ payload, user_id: uid, tickets, stars });
+        if (insErr) {
+          console.error('duel_invoices insert failed', insErr);
+          return Response.json({ ok: false, error: 'server_error' }, { headers: CORS });
+        }
+        const token = await getSecret('bot_token');
+        try {
+          const res = await fetch(`https://api.telegram.org/bot${token}/createInvoiceLink`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: `Pushup Battle — попытки дуэлей: +${tickets}`,
+              description: `+${tickets} попыток для рейтинговых дуэлей. Победа возвращает попытку и даёт ещё +1 бонусную!`,
+              payload,
+              provider_token: '',
+              currency: 'XTR',
+              prices: [{ label: `+${tickets} попыток дуэлей`, amount: stars }],
+            }),
+          });
+          const j: any = await res.json().catch(() => ({}));
+          if (j.ok && j.result) {
+            return Response.json({ ok: true, invoiceLink: String(j.result), tickets, stars }, { headers: CORS });
+          }
+          console.error('createInvoiceLink failed', JSON.stringify(j));
+          return Response.json({ ok: false, error: 'invoice_failed' }, { headers: CORS });
+        } catch (e) {
+          console.error('createInvoiceLink error', e);
+          return Response.json({ ok: false, error: 'invoice_failed' }, { headers: CORS });
+        }
+      }
       case 'duel_history': {
-        const { data } = await db.from('matches').select('id, player1_id, player2_id, winner_id, score1, score2, ex, finished_at')
+        const { data } = await db.from('matches').select('id, player1_id, player2_id, winner_id, score1, score2, ex, finished_at, is_bot')
           .or(`player1_id.eq.${uid},player2_id.eq.${uid}`).eq('status', 'finished').order('finished_at', { ascending: false }).limit(8);
         const ids = new Set<string>();
-        for (const m of data || []) ids.add(String(m.player1_id === uid ? m.player2_id : m.player1_id));
+        for (const m of data || []) { if (!m.is_bot) ids.add(String(m.player1_id === uid ? m.player2_id : m.player1_id)); }
         const names: Record<string, string> = {};
         if (ids.size) {
           const { data: ps } = await db.from('profiles').select('id, display_name, username').in('id', Array.from(ids));
@@ -261,7 +325,8 @@ Deno.serve(async (req: Request) => {
             return {
               id: m.id, ex: m.ex, myScore: myS, oppScore: opS,
               result: myS > opS ? 'win' : myS < opS ? 'lose' : 'draw',
-              opponentName: names[oppId] || 'Соперник', finishedAt: m.finished_at,
+              isBot: Boolean(m.is_bot),
+              opponentName: m.is_bot ? 'Бот Огурчик' : (names[oppId] || 'Соперник'), finishedAt: m.finished_at,
             };
           }),
         }, { headers: CORS });
