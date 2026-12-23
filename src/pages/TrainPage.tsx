@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
+import type { PoseLandmarker } from '@mediapipe/tasks-vision';
 import { Peer } from 'peerjs';
 import type { DataConnection } from 'peerjs';
 import { RepEngine } from '../pose/engine.mjs';
-import { HINT_TEXTS, EXERCISE_NAMES, EXERCISE_IMG, eloTier } from '../game/config.mjs';
+import { HINT_TEXTS, EXERCISE_NAMES, eloTier } from '../game/config.mjs';
 import { Mascot } from '../game/mascot';
 import { useStore } from '../lib/store';
 import { haptic, shareUrl, copyText, tgUserName } from '../lib/telegram';
 import type { ChallengeInfo, Quest, WorkoutResult } from '../lib/types';
+import { getSharedLandmarker, preloadPoseModel } from '../lib/posePreload';
+import { enqueuePendingWorkout, flushPendingWorkouts, getPendingWorkouts, removePendingWorkout, subscribePendingWorkouts } from '../lib/pendingWorkouts';
+import { CameraGuide } from './CameraGuide';
 
 type ExerciseKey = 'push' | 'squat' | 'situp';
 type Mode = 'free' | 'daily' | 'duel' | 'ranked' | 'challenge';
@@ -66,8 +69,6 @@ interface DetectResult {
   worldLandmarks?: PosePoint[][];
 }
 
-const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
-const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
 const EXERCISES: ExerciseKey[] = ['push', 'squat', 'situp'];
 const MODES: Mode[] = ['free', 'daily', 'duel', 'ranked', 'challenge'];
 const EMOS = ['🔥', '💪', '😂', '😈', '👏'];
@@ -76,24 +77,6 @@ const MILESTONES = [5, 10, 25, 50];
 const INITIAL_HUD: HudState = {
   reps: 0, bestSet: 0, curSet: 0, qualityPct: 100, depthPct: 0,
   phase: 'up', ready: false, formOk: true, formIssue: null, hintKey: 'start_cam',
-};
-
-const SETUP_RULES: Record<ExerciseKey, [string, string, string]> = {
-  push: [
-    'Не помещаешься сбоку? Выбери «Спереди» — телефон на полу перед головой',
-    'В «Спереди» в кадре нужны только плечи, локти и кисти (ноги не обязательны)',
-    'В «Сбоку» достаточно плеч, локтей и бёдер — стопы необязательны',
-  ],
-  squat: [
-    'Телефон поставь сбоку или спереди на уровне коленей–бёдер',
-    'Целиком влезать не нужно: важно, чтобы были видны бёдра и колени',
-    'Приседай и вставай — Огурчик сам отследит глубину',
-  ],
-  situp: [
-    'Телефон поставь сбоку невысоко, уровень чуть выше пола',
-    'В кадре должны быть плечи и бёдра (колени и стопы необязательны)',
-    'Скручивайся: отрывай плечи и лопатки от пола и плавно опускай обратно',
-  ],
 };
 
 const SHORT_EX: Record<ExerciseKey, string> = {
@@ -270,10 +253,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const [mode, setMode] = useState<Mode>(() => {
     if (isMode(search.mode)) return search.mode;
     if (search.room) return 'duel';
+    if (search.ch) return 'challenge';
     if (search.mm === '1') return 'ranked';
-    return 'free';
+    return 'daily';
   });
   const [ex, setEx] = useState<ExerciseKey>(() => (isExercise(search.ex) ? search.ex : 'push'));
+  const exPickedManuallyRef = useRef(isExercise(search.ex));
   const [roomCode, setRoomCode] = useState(() => roomFromUrl || randomRoomCode());
   const [isHost, setIsHost] = useState(() => search.host === '1' || search.host === 'true' || !roomFromUrl);
   const [peerNonce, setPeerNonce] = useState(0);
@@ -312,6 +297,17 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const [copied, setCopied] = useState(false);
   const [calSaving, setCalSaving] = useState(false);
   const [calDone, setCalDone] = useState(false);
+  const [exMenuOpen, setExMenuOpen] = useState(false);
+  const [viewHelpOpen, setViewHelpOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const exMenuRef = useRef<HTMLDivElement | null>(null);
+  const [pendingCount, setPendingCount] = useState(() => getPendingWorkouts().length);
+  const [sendingPending, setSendingPending] = useState(false);
+  const sendingPendingRef = useRef(false);
+  const [manualSyncOk, setManualSyncOk] = useState(false);
+  const finishKeyRef = useRef('');
+  const userStoppedCamRef = useRef(false);
+  const autoCamTriedRef = useRef(false);
 
   const [connState, setConnState] = useState<'idle' | 'creating' | 'waiting' | 'connecting' | 'connected' | 'closed' | 'error'>('idle');
   const [statusText, setStatusText] = useState('Свободная тренировка');
@@ -340,7 +336,6 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const landmarkerRef = useRef<PoseLandmarker | null>(null);
-  const landmarkerPromiseRef = useRef<Promise<PoseLandmarker> | null>(null);
   const rafRef = useRef<number | null>(null);
   const loopRunningRef = useRef(false);
   const lastVideoTimeRef = useRef(-1);
@@ -505,6 +500,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     recordedRef.current = false;
     goalNotifiedRef.current = false;
     myRepsRef.current = 0;
+    finishKeyRef.current = '';
     setGoalDone(false);
     pushHud({ ...INITIAL_HUD, hintKey: cameraOnRef.current ? 'hold_still' : 'start_cam' }, true);
   }, [pushHud]);
@@ -554,34 +550,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
   const ensureLandmarker = useCallback((): Promise<PoseLandmarker> => {
     if (landmarkerRef.current) return Promise.resolve(landmarkerRef.current);
-    if (landmarkerPromiseRef.current) return landmarkerPromiseRef.current;
-    const p = (async () => {
-      const fileset = await FilesetResolver.forVisionTasks(WASM_URL);
-      const baseOpts = (delegate: 'GPU' | 'CPU') => ({
-        baseOptions: { modelAssetPath: MODEL_URL, delegate },
-        runningMode: 'VIDEO' as const,
-        numPoses: 1,
-        minPoseDetectionConfidence: 0.45,
-        minPosePresenceConfidence: 0.45,
-        minTrackingConfidence: 0.45,
-      });
-      let landmarker: PoseLandmarker;
-      try {
-        landmarker = await PoseLandmarker.createFromOptions(fileset, baseOpts('GPU'));
-      } catch {
-        landmarker = await PoseLandmarker.createFromOptions(fileset, baseOpts('CPU'));
-      }
-      if (unmountedRef.current) {
-        try { landmarker.close(); } catch { /* ignore */ }
-      }
-      landmarkerRef.current = landmarker;
-      return landmarker;
-    })();
-    landmarkerPromiseRef.current = p.catch((err) => {
-      landmarkerPromiseRef.current = null;
-      throw err;
+    return getSharedLandmarker().then((lm) => {
+      landmarkerRef.current = lm;
+      return lm;
     });
-    return landmarkerPromiseRef.current;
   }, []);
 
   const loopBody = useCallback((nowPerf: number) => {
@@ -640,8 +612,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
               for (const m of MILESTONES) {
                 if (curSet >= m && !milestonesRef.current.has(m)) {
                   milestonesRef.current.add(m);
-                  mascotSay('rep_milestone', { n: m });
-                  setStatusText(`Огурчик радуется: уже ${m} подряд!`);
+                  setStatusText(`Уже ${m} подряд!`);
                 }
               }
               if (duelLike && roundPhaseRef.current === 'active') sendPeer({ t: 'n', n: engReps });
@@ -674,7 +645,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     }
 
     if (loopRunningRef.current) rafRef.current = requestAnimationFrame((t) => loopBody(t));
-  }, [mascotSay, playTone, pushHud, sendPeer]);
+  }, [playTone, pushHud, sendPeer]);
 
   const startLoop = useCallback(() => {
     if (loopRunningRef.current) return;
@@ -731,6 +702,59 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   }, [ensureLandmarker, ex, startLoop, track, unlockAudio]);
 
   useEffect(() => { if (!cameraOn) pushHud({ ...hudCacheRef.current, hintKey: hudCacheRef.current.reps ? hudCacheRef.current.hintKey : 'start_cam' }); }, [cameraOn, pushHud]);
+
+  // Preload shared vision model in background & auto-start camera only if permission is already granted
+  useEffect(() => {
+    unmountedRef.current = false;
+    if (autoCamTriedRef.current) return;
+    autoCamTriedRef.current = true;
+    if (modeRef.current !== 'daily' && modeRef.current !== 'free') return;
+    void preloadPoseModel();
+    (async () => {
+      try {
+        if (typeof navigator === 'undefined' || !navigator.permissions?.query) return;
+        const status = await navigator.permissions.query({ name: 'camera' as PermissionName });
+        if (status.state === 'granted' && !cameraOnRef.current && !userStoppedCamRef.current && !unmountedRef.current) {
+          void startCamera();
+        }
+      } catch { /* permissions query not supported */ }
+    })();
+  }, [startCamera]);
+
+  // Keep exercise synced to main daily quest until user picks manually or passes ?ex=
+  const mainDailyExercise = useMemo(() => quests.find((q) => q.code === 'main')?.exercise, [quests]);
+  useEffect(() => {
+    if (mode !== 'daily' || isExercise(search.ex) || exPickedManuallyRef.current) return;
+    if (isExercise(mainDailyExercise) && mainDailyExercise !== exRef.current) {
+      exPickedManuallyRef.current = true;
+      engineRef.current?.setExercise(mainDailyExercise);
+      setEx(mainDailyExercise);
+      exRef.current = mainDailyExercise;
+      resetLocalCounter(false);
+    }
+  }, [mode, search.ex, mainDailyExercise, resetLocalCounter]);
+
+  // Exercise dropdown: close on busy/searching or outside click
+  useEffect(() => {
+    if (roundPhase === 'countdown' || roundPhase === 'active' || searching) setExMenuOpen(false);
+  }, [roundPhase, searching]);
+
+  useEffect(() => {
+    if (!exMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (exMenuRef.current && !exMenuRef.current.contains(e.target as Node)) setExMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [exMenuOpen]);
+
+  // Sync pending queue counter with local queue updates
+  useEffect(() => {
+    const update = () => setPendingCount(getPendingWorkouts().length);
+    const unsub = subscribePendingWorkouts(update);
+    window.addEventListener('online', update);
+    return () => { unsub(); window.removeEventListener('online', update); };
+  }, []);
 
   // Challenge preload + forced exercise (reuse store list before network)
   useEffect(() => {
@@ -803,6 +827,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       pushToast(`В этом вызове упражнение: ${(EXERCISE_NAMES as Record<string, string>)[challenge.exercise] || challenge.exercise}`, 'info');
       return;
     }
+    exPickedManuallyRef.current = true;
+    setExMenuOpen(false);
     engineRef.current?.setExercise(nextEx);
     setEx(nextEx);
     exRef.current = nextEx;
@@ -1580,6 +1606,33 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setPeerNonce((n) => n + 1);
   };
 
+  const syncPendingNow = useCallback(async (manual = false) => {
+    if (sendingPendingRef.current) return;
+    sendingPendingRef.current = true;
+    setSendingPending(true);
+    try {
+      await flushPendingWorkouts(recordWorkout as any, { silent: true });
+      const remainingList = getPendingWorkouts();
+      setPendingCount(remainingList.length);
+      const stillPendingCurrent = remainingList.some((p) => p.key === finishKeyRef.current);
+      if (!stillPendingCurrent) {
+        setSummary((s) => (s && s.offline ? { ...s, offline: false } : s));
+        if (manual) setManualSyncOk(true);
+      }
+    } finally {
+      sendingPendingRef.current = false;
+      setSendingPending(false);
+    }
+  }, [recordWorkout]);
+
+  // Auto-resend pending workouts from open result modal only when network comes back
+  useEffect(() => {
+    if (!finishOpen || pendingCount <= 0) return;
+    const onOnline = () => { void syncPendingNow(true); };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [finishOpen, pendingCount, syncPendingNow]);
+
   const finishSet = async () => {
     if (recordedRef.current || finishing) return;
     const eng = engineRef.current;
@@ -1588,6 +1641,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     const quality = eng?.qualityPct ? eng.qualityPct() : hud.qualityPct;
     const startMs = startedAtRef.current || Date.now();
     const durationSec = Math.max(Math.round((Date.now() - startMs) / 1000), Math.ceil(myReps * 0.45), 3);
+    const key = finishKeyRef.current || `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    finishKeyRef.current = key;
+    const context = mode === 'challenge' ? 'challenge' : mode === 'daily' ? 'daily' : 'free';
+    const challengeCode = mode === 'challenge' ? chCode : undefined;
     recordedRef.current = true;
     setSummary({ reps: myReps, bestSet, qualityPct: quality, durationSec });
     setWorkoutResult(null);
@@ -1595,29 +1652,31 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setRewardClaimed(false);
     setCalDone(false);
     setCopied(false);
+    setManualSyncOk(false);
     finishOpenRef.current = true;
     setFinishOpen(true);
     if (myReps === 0) return;
 
     setFinishing(true);
     try {
-      const res = await recordWorkout({
-        exercise: ex,
-        reps: myReps,
-        bestSet,
-        durationSec,
-        context: mode === 'challenge' ? 'challenge' : mode === 'daily' ? 'daily' : 'free',
-        challengeCode: mode === 'challenge' ? chCode : undefined,
-      });
-      if (res && (res as any).ok !== false) {
+      const payload = { exercise: ex, reps: myReps, bestSet, durationSec, context, challengeCode };
+      const res = await (recordWorkout as any)(payload, { silent: true });
+      if (res && res.ok) {
         setWorkoutResult(res as WorkoutResult);
+        setSummary((s) => (s ? { ...s, offline: false } : s));
+        removePendingWorkout(key);
       } else {
+        enqueuePendingWorkout({ key, exercise: ex, reps: myReps, bestSet, durationSec, context, challengeCode });
         setWorkoutResult(null);
         setSummary((s) => (s ? { ...s, offline: true } : s));
       }
     } catch {
+      enqueuePendingWorkout({
+        key, exercise: ex, reps: myReps, bestSet, durationSec, context, challengeCode,
+      });
       setSummary((s) => (s ? { ...s, offline: true } : s));
     } finally {
+      setPendingCount(getPendingWorkouts().length);
       setFinishing(false);
     }
   };
@@ -1625,6 +1684,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const startAnotherSet = () => {
     setFinishOpen(false);
     finishOpenRef.current = false;
+    finishKeyRef.current = '';
+    setManualSyncOk(false);
     resetLocalCounter();
     if (!cameraOnRef.current) void startCamera();
   };
@@ -1642,10 +1703,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     searchCancelRef.current = true;
     stopCamera();
     destroyConnAndPeer();
-    go(mode === 'duel' ? '/duel' : '/');
+    go(mode === 'duel' || mode === 'ranked' ? '/duel' : '/');
   };
 
-  // Full unmount cleanup — camera tracks, RAF, peers, timers, speech, model, audio
+  // Full unmount cleanup — camera tracks, RAF, peers, timers, speech, audio (shared model stays alive)
   useEffect(() => {
     return () => {
       unmountedRef.current = true;
@@ -1667,10 +1728,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       if (searchClockRef.current) clearInterval(searchClockRef.current);
       emojiTimersRef.current.forEach((id) => clearTimeout(id));
       emojiTimersRef.current.clear();
-      if (landmarkerRef.current) {
-        try { landmarkerRef.current.close(); } catch { /* ignore */ }
-        landmarkerRef.current = null;
-      }
+      landmarkerRef.current = null;
       if (audioCtxRef.current) { try { void audioCtxRef.current.close(); } catch { /* ignore */ } }
       try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch { /* ignore */ }
     };
@@ -1685,8 +1743,27 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const roundBusy = roundPhase === 'countdown' || roundPhase === 'active';
   const myName = profile?.displayName || tgUserName() || 'Я';
   const ropePct = hud.reps + oppReps > 0 ? Math.max(4, Math.min(96, (hud.reps / (hud.reps + oppReps)) * 100)) : 50;
-  const mainQuest: Quest | undefined = (workoutResult?.quests || quests).find((q) => q.code === 'main');
+  const mainQuest: Quest | undefined = quests.find((q) => q.code === 'main');
   const goalLeft = goalTarget > 0 ? Math.max(0, goalTarget - hud.reps) : 0;
+  const dailyChipProgress = mainQuest ? Math.min(mainQuest.progress, mainQuest.target) : 0;
+  const dailyGoalTarget = mainQuest?.target || goalTarget || 0;
+  const dailyGoalLeft = dailyGoalTarget > 0
+    ? Math.max(0, dailyGoalTarget - (mainQuest ? mainQuest.progress : 0) - hud.reps)
+    : goalLeft;
+  const cameraIdleOff = !cameraOn && camStatus === 'off';
+  const modalGoalProgress = mainQuest
+    ? Math.min(mainQuest.target, summary && summary.offline ? mainQuest.progress + summary.reps : mainQuest.progress)
+    : 0;
+  const setPushViewChoice = (v: 'auto' | 'side' | 'front') => {
+    setPushView(v);
+    pushViewRef.current = v;
+    try { localStorage.setItem('pb_push_view', v); } catch {}
+    try { (engineRef.current as any)?.setViewMode?.(v); } catch {}
+  };
+  const handleStopCameraClick = () => {
+    userStoppedCamRef.current = true;
+    stopCamera();
+  };
 
   const hintText = useMemo(() => {
     if (duelLike && roundPhase === 'idle') {
@@ -1714,17 +1791,16 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
   const finalMascot = useMemo(() => {
     if (!summary) return { mood: 'hype' as const, line: 'Погнали считать!' };
-    if (summary.reps === 0) return { mood: 'sad' as const, line: 'Ноль — тоже начало. Давай попробуем ещё раз, только включи камеру и встань в упор!' };
+    if (summary.reps === 0) return { mood: 'sad' as const, line: 'Ноль — тоже начало. Давай ещё разок!' };
     if (mode === 'challenge') {
-      if (summary.reps > targetReps) return { mood: 'hype' as const, line: `Ты сделал ${summary.reps} против ${targetReps}! Вызов принят и разбит — Огурчик делает сальто!` };
-      if (summary.reps === targetReps) return { mood: 'happy' as const, line: `Ровно ${summary.reps}! Почти победа — ещё одно повторение, и ты чемпион вызова!` };
-      return { mood: 'sad' as const, line: `Не хватило ${targetReps - summary.reps} повторений. Отдышись — я знаю, что ты можешь больше!` };
+      if (summary.reps > targetReps) return { mood: 'hype' as const, line: `${summary.reps} против ${targetReps} — вызов твой! 💪` };
+      if (summary.reps === targetReps) return { mood: 'happy' as const, line: `Ровно ${summary.reps}! Ещё одно — и победа!` };
+      return { mood: 'sad' as const, line: `Не хватило ${targetReps - summary.reps} повт. Отдышись!` };
     }
     if (goalDone || (goalTarget > 0 && summary.reps >= goalTarget) || mainQuest?.completed) {
-      return { mood: 'hype' as const, line: 'Цель дня закрыта! Ты официально сильнее вчерашнего себя — Огурчик гордится!' };
+      return { mood: 'hype' as const, line: 'Цель дня закрыта! Огурчик гордится! 🏆' };
     }
-    if (goalTarget > 0 && summary.reps >= goalTarget * 0.5) return { mood: 'happy' as const, line: 'Ты уже на финише дневной цели! Ещё один подходик — и венчик наш!' };
-    return { mood: 'happy' as const, line: `Красавчик! ${summary.reps} честных повторений в банк. Огурчик записал в блокнот!` };
+    return { mood: 'happy' as const, line: `${summary.reps} честных повторений! Красавчик!` };
   }, [summary, mode, targetReps, goalDone, goalTarget, mainQuest?.completed]);
 
   return (
@@ -1739,11 +1815,11 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           <button className="btn btn-dark btn-sm" onClick={handleBack}>← Назад</button>
           <div style={{ minWidth: 0 }}>
             <h1 className="h2" style={{ fontSize: 18, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{titleByMode[mode]}</h1>
-            <div className="small muted" style={{ fontSize: 11 }}>{EXERCISE_NAMES[ex] || ex} · {myElo} ELO</div>
+            <div className="small muted" style={{ fontSize: 12 }}>{duelLike ? `${EXERCISE_NAMES[ex] || ex} · ${myElo} ELO` : (EXERCISE_NAMES[ex] || ex)}</div>
           </div>
         </div>
         <div className="row" style={{ gap: 6 }}>
-          {tier ? <span className="chip chip-blue" style={{ color: tier.color }}>{tier.icon} {tier.name}</span> : null}
+          {duelLike && tier ? <span className="chip chip-blue" style={{ color: tier.color }}>{tier.icon} {tier.name}</span> : null}
           <button className="btn btn-dark btn-sm" style={{ minWidth: 42 }} onClick={toggleSound} title="Звук и голос">{soundOn ? '🔊' : '🔇'}</button>
         </div>
       </div>
@@ -1758,12 +1834,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         </div>
       )}
 
-      {mode !== 'challenge' && !roundBusy && (
-        <div className="seg mb12">
-          <button className={mode === 'free' ? 'active' : ''} onClick={() => switchMode('free')}>Свободно</button>
-          <button className={mode === 'daily' ? 'active' : ''} onClick={() => switchMode('daily')}>Цель дня</button>
-          <button className={mode === 'duel' ? 'active' : ''} onClick={() => switchMode('duel')}>Дуэль</button>
-          <button className={mode === 'ranked' ? 'active' : ''} onClick={() => switchMode('ranked')}>Рейтинг</button>
+      {pendingCount > 0 && (
+        <div className="card mb8" style={{ padding: '8px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, background: 'rgba(251,191,36,.08)', borderColor: 'rgba(251,191,36,.3)' }}>
+          <span className="small" style={{ color: '#fde68a' }}>На устройстве ждут отправки: {pendingCount} подх.</span>
+          <button className="btn btn-dark btn-sm" disabled={sendingPending} onClick={() => void syncPendingNow(true)}>
+            {sendingPending ? 'Отправляем…' : 'Отправить'}
+          </button>
         </div>
       )}
 
@@ -1790,59 +1866,123 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         </div>
       )}
 
-      <div className="seg mb12">
-        {EXERCISES.map((key) => (
+      {(mode === 'free' || mode === 'daily') && (
+        <div className="row between mb8" style={{ gap: 8, alignItems: 'center' }}>
+          <div ref={exMenuRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              className="chip"
+              disabled={roundBusy || searching}
+              onClick={() => setExMenuOpen((o) => !o)}
+              style={{ cursor: 'pointer', border: '1px solid rgba(255,255,255,.14)', background: '#1c2234', color: '#f1f5f9', padding: '8px 12px', fontSize: 12.5 }}
+            >
+              Упражнение: {SHORT_EX[ex]} ▾
+            </button>
+            {exMenuOpen && (
+              <div className="card" style={{ position: 'absolute', top: 'calc(100% + 6px)', left: 0, zIndex: 45, width: 252, padding: 10, background: '#1c2234', boxShadow: '0 14px 34px rgba(0,0,0,.5)' }}>
+                <div className="col" style={{ gap: 4 }}>
+                  {EXERCISES.map((key) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`btn ${ex === key ? 'btn-primary' : 'btn-dark'}`}
+                      style={{ padding: '9px 12px', fontSize: 13.5, justifyContent: 'space-between' }}
+                      onClick={() => { setExMenuOpen(false); selectExercise(key); }}
+                    >
+                      <span>{EXERCISE_NAMES[key]}</span>
+                      {ex === key && <span>✓</span>}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ height: 1, background: 'rgba(255,255,255,.09)', margin: '10px 0' }} />
+                <div className="seg" style={{ padding: 3 }}>
+                  <button
+                    type="button"
+                    style={{ fontSize: 11.5, padding: '7px 4px' }}
+                    className={mode === 'daily' ? 'active' : ''}
+                    onClick={() => { setExMenuOpen(false); switchMode('daily'); }}
+                  >Цель дня</button>
+                  <button
+                    type="button"
+                    style={{ fontSize: 11.5, padding: '7px 4px' }}
+                    className={mode === 'free' ? 'active' : ''}
+                    onClick={() => { setExMenuOpen(false); switchMode('free'); }}
+                  >Свободная тренировка</button>
+                </div>
+              </div>
+            )}
+          </div>
+          {mode === 'daily' ? (
+            <span className={`chip ${mainQuest?.completed ? 'chip-gold' : 'chip-green'}`}>
+              {mainQuest ? `Цель: ${dailyChipProgress} / ${mainQuest.target}` : 'Цель дня'}
+            </span>
+          ) : (
+            <span className="chip">Свободно</span>
+          )}
+        </div>
+      )}
+
+      {(mode === 'free' || mode === 'daily') && (
+        <div className="mb8" style={{ fontSize: 12, color: '#94a3b8' }}>
+          {mode === 'daily'
+            ? (dailyGoalTarget <= 0
+              ? 'Огурчик посчитает повторения для цели дня'
+              : dailyGoalLeft > 0 && !mainQuest?.completed
+                ? `До цели дня осталось ${dailyGoalLeft}`
+                : 'Цель дня закрыта! 🏆')
+            : 'Счёт идёт непрерывно до «Завершить подход»'}
+        </div>
+      )}
+
+      <div className="row mb8" style={{ gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
+        {ex === 'push' && (
           <button
-            key={key}
             type="button"
-            disabled={roundBusy || searching || (mode === 'challenge' && Boolean(challenge))}
-            className={ex === key ? 'active' : ''}
-            onClick={() => selectExercise(key)}
+            onClick={() => setViewHelpOpen((o) => !o)}
+            style={{ background: 'none', border: 0, padding: 0, color: '#7dd3fc', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
           >
-            {SHORT_EX[key]}
+            Не получается распознать? {viewHelpOpen ? '▴' : '▾'}
           </button>
-        ))}
+        )}
+        <button
+          type="button"
+          onClick={() => setGuideOpen((o) => !o)}
+          style={{ background: 'none', border: 0, padding: 0, color: '#94a3b8', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+        >
+          Как поставить телефон?
+        </button>
       </div>
 
-      {ex === 'push' && (
-        <div className="row between mb8" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <div className="small muted" style={{ fontSize: 12 }}>Как стоит телефон:</div>
-          <div className="seg" style={{ flex: '0 1 auto', minWidth: 230, padding: 3 }}>
+      {ex === 'push' && viewHelpOpen && (
+        <div className="card mb8" style={{ padding: '10px 12px' }}>
+          <div className="seg" style={{ padding: 3 }}>
             {([['auto', 'Авто'], ['side', 'Сбоку'], ['front', 'Спереди']] as const).map(([v, label]) => (
               <button
                 key={v}
                 type="button"
-                style={{ fontSize: 12, padding: '5px 10px' }}
+                style={{ fontSize: 12, padding: '6px 8px' }}
                 className={pushView === v ? 'active' : ''}
-                onClick={() => {
-                  setPushView(v);
-                  pushViewRef.current = v;
-                  try { localStorage.setItem('pb_push_view', v); } catch {}
-                  try { (engineRef.current as any)?.setViewMode?.(v); } catch {}
-                }}
+                onClick={() => setPushViewChoice(v)}
               >
                 {label}
               </button>
             ))}
           </div>
-          <div className="small muted" style={{ fontSize: 11.5, width: '100%' }}>
+          <div className="small muted mt8" style={{ fontSize: 11.5 }}>
             {pushView === 'front'
-              ? '«Спереди»: телефон лежит на полу перед головой экраном к тебе — в кадре только плечи, локти и кисти.'
+              ? 'Телефон перед головой на полу — в кадре только плечи и руки.'
               : pushView === 'side'
-                ? '«Сбоку»: телефон сбоку от коврика — достаточно плеч, локтей и бёдер, стопы можно не вмещать.'
-                : '«Авто»: Огурчик сам определит ракурс. Если не помещаешься сбоку — положи телефон перед головой и выбери «Спереди».'}
+                ? 'Телефон сбоку на полу — видны плечи, локти и бёдра, стопы не обязательны.'
+                : 'Огурчик сам определит ракурс. Не помещаешься сбоку — выбери «Спереди».'}
           </div>
         </div>
       )}
 
-      {mode === 'free' || mode === 'daily' || mode === 'challenge' ? (
-        <div className="row between mb8" style={{ gap: 8 }}>
-          <div className="small muted">
-            {goalTarget > 0 ? (goalLeft > 0 ? `До цели дня: осталось ${goalLeft}` : 'Мини-цель достигнута!') : 'Счёт идёт непрерывно до кнопки «Завершить подход»'}
-          </div>
-          {goalDone && <span className="chip chip-gold">🏆 Цель дня закрыта!</span>}
+      {guideOpen && (cameraOn || camStatus !== 'off') && (
+        <div className="card mb8" style={{ padding: 8 }}>
+          <CameraGuide ex={ex} viewMode={pushView} />
         </div>
-      ) : null}
+      )}
 
       {/* Room / matchmaking status & rope scoreboard */}
       {duelLike && (
@@ -1915,8 +2055,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         ref={stageRef}
         className="cam-stage"
         style={{
-          position: 'relative', width: '100%', aspectRatio: String(videoAspect || 3 / 4), maxHeight: '62dvh',
-          minHeight: 250, background: '#070b14', borderRadius: 24, overflow: 'hidden',
+          position: 'relative', width: '100%',
+          aspectRatio: cameraIdleOff ? 'auto' : String(videoAspect || 3 / 4),
+          height: cameraIdleOff ? 172 : undefined,
+          maxHeight: cameraIdleOff ? 180 : '62dvh',
+          minHeight: cameraIdleOff ? 0 : 250,
+          background: '#070b14', borderRadius: 24, overflow: 'hidden',
           border: '1px solid rgba(255,255,255,.09)',
         }}
       >
@@ -1935,16 +2079,20 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         </div>
 
         {/* Score HUD top-left */}
-        <div style={{ position: 'absolute', top: 10, left: 10, zIndex: 3, pointerEvents: 'none', background: 'rgba(8,13,24,.66)', borderRadius: 18, padding: '8px 14px 10px', backdropFilter: 'blur(6px)' }}>
-          <div style={{ fontSize: 10, fontWeight: 900, letterSpacing: '.08em', color: '#93c5fd' }}>ПОВТОРЕНИЯ</div>
-          <div style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 56, lineHeight: 1.02, color: hud.formIssue && hud.reps > 0 ? '#fde68a' : '#ffffff' }}>{hud.reps}</div>
-          <div style={{ fontSize: 11, color: '#cbd5e1', fontWeight: 700 }}>макс. серия {hud.bestSet}</div>
-        </div>
+        {!cameraIdleOff && (
+          <div style={{ position: 'absolute', top: 10, left: 10, zIndex: 3, pointerEvents: 'none', background: 'rgba(8,13,24,.66)', borderRadius: 18, padding: '8px 14px 10px', backdropFilter: 'blur(6px)' }}>
+            <div style={{ fontSize: 10, fontWeight: 900, letterSpacing: '.08em', color: '#93c5fd' }}>ПОВТОРЕНИЯ</div>
+            <div style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 56, lineHeight: 1.02, color: hud.formIssue && hud.reps > 0 ? '#fde68a' : '#ffffff' }}>{hud.reps}</div>
+            <div style={{ fontSize: 11, color: '#cbd5e1', fontWeight: 700 }}>макс. серия {hud.bestSet}</div>
+          </div>
+        )}
 
         {/* Mascot top-right corner, small so torso/elbows stay visible */}
-        <div style={{ position: 'absolute', top: 8, right: 10, zIndex: 3, pointerEvents: 'none', background: 'rgba(8,13,24,.55)', borderRadius: 99, padding: 2 }}>
-          <Mascot size={60} mood={hud.reps > 0 && hud.hintKey === 'counted' ? 'hype' : 'happy'} popKey={hud.reps} />
-        </div>
+        {cameraOn && (
+          <div style={{ position: 'absolute', top: 8, right: 10, zIndex: 3, pointerEvents: 'none', background: 'rgba(8,13,24,.55)', borderRadius: 99, padding: 2 }}>
+            <Mascot size={60} mood={hud.reps > 0 && hud.hintKey === 'counted' ? 'hype' : 'happy'} popKey={hud.reps} />
+          </div>
+        )}
 
         {duelLike && roundPhase === 'active' && (
           <div style={{ position: 'absolute', top: 118, left: '50%', transform: 'translateX(-50%)', zIndex: 3, background: timeLeft <= 10 ? 'rgba(220,38,38,.88)' : 'rgba(15,23,42,.78)', padding: '4px 14px', borderRadius: 999, fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 20 }}>
@@ -1960,6 +2108,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         )}
 
         {/* Depth bar + technique hint near bottom, above controls */}
+        {cameraOn && (
         <div style={{ position: 'absolute', left: 10, right: 10, bottom: 10, zIndex: 3, pointerEvents: 'none' }}>
           <div style={{ background: 'rgba(8,13,24,.72)', borderRadius: 14, padding: '7px 10px', marginBottom: 8 }}>
             <div className="between" style={{ fontSize: 10, fontWeight: 800, color: '#cbd5e1', marginBottom: 4 }}>
@@ -1972,30 +2121,23 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             {cameraOn ? hintText : (hud.reps > 0 ? `Счёт сохранён (${hud.reps}) — включи камеру, чтобы продолжить` : 'Включи камеру и следуй подсказкам Огурчика')}
           </div>
         </div>
+        )}
 
         {/* Loading model / camera overlay */}
         {(camStatus === 'model' || camStatus === 'camera') && (
           <div className="center" style={{ position: 'absolute', inset: 0, zIndex: 5, background: 'rgba(7,11,20,.86)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
             <div style={{ animation: 'pbPulseSoft 1.1s ease-in-out infinite' }}><Mascot size={120} mood="hype" /></div>
             <div className="bold mt12" style={{ fontSize: 17 }}>{camStatus === 'model' ? 'Загружаю модель зрения Огурчика…' : 'Включаю камеру…'}</div>
-            <div className="small muted mt8">Первый запуск занимает 3–8 секунд. Видео обрабатывается только на твоём телефоне.</div>
+            <div className="small muted mt8" style={{ textAlign: 'center' }}>
+              {camStatus === 'model' ? 'При первом запуске — 3–8 сек. Остальное приложение работает как обычно' : 'Видео обрабатывается только на твоём телефоне'}
+            </div>
           </div>
         )}
 
-        {/* Camera off placeholder with setup guide */}
-        {!cameraOn && camStatus === 'off' && (
-          <div className="center" style={{ position: 'absolute', inset: 0, zIndex: 2, padding: '74px 18px 92px', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center' }}>
-            <img src={EXERCISE_IMG[ex]} alt={EXERCISE_NAMES[ex]} style={{ width: 84, height: 84, objectFit: 'contain' }} />
-            {hud.reps === 0 && (
-              <div className="col mt12" style={{ gap: 6, textAlign: 'left', maxWidth: 340, alignSelf: 'center', width: '100%' }}>
-                {SETUP_RULES[ex].map((rule, i) => (
-                  <div key={i} className="row small" style={{ alignItems: 'flex-start', gap: 8 }}>
-                    <span className="chip chip-green" style={{ padding: '1px 7px', fontSize: 11 }}>{i + 1}</span>
-                    <span style={{ fontSize: 12.5 }}>{rule}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+        {/* Camera off placeholder with vector setup guide */}
+        {cameraIdleOff && (
+          <div style={{ position: 'absolute', inset: 0, zIndex: 2 }}>
+            <CameraGuide ex={ex} viewMode={pushView} compact />
           </div>
         )}
       </div>
@@ -2011,16 +2153,24 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       <div className="mt12 col" style={{ gap: 10 }}>
         {!cameraOn && camStatus === 'off' && mode !== 'ranked' && (
           <div className="card" style={{ padding: 14, borderColor: camError ? 'rgba(239,68,68,.55)' : undefined }}>
-            <div className="row between" style={{ gap: 10 }}>
-              <div className="row" style={{ gap: 10 }}>
-                <Mascot size={56} mood={camError ? 'sad' : 'happy'} />
-                <div>
-                  <div className="bold">{camError ? 'Камера не включилась' : 'Готов тренироваться?'}</div>
-                  <div className="small muted">{camError || (hud.reps > 0 ? `Уже на счету ${hud.reps} повторений — они сохранены` : 'Огурчик включит камеру и будет считать за тебя')}</div>
-                </div>
+            <div className="row" style={{ gap: 10, alignItems: 'center' }}>
+              <Mascot size={44} mood={camError ? 'sad' : 'happy'} />
+              <div style={{ minWidth: 0 }}>
+                <div className="bold">{camError ? 'Камера не включилась' : 'Готов тренироваться?'}</div>
+                <div className="small muted" style={{ fontSize: 12.5 }}>{camError || (hud.reps > 0 ? `Уже на счету ${hud.reps} повторений — они сохранены` : 'Поставь телефон по схеме выше — Огурчик посчитает')}</div>
               </div>
             </div>
-            <button className="btn btn-primary btn-block mt12" onClick={() => void startCamera()}>
+            <div className="small" style={{ marginTop: 10, fontSize: 11.5, lineHeight: 1.35, color: '#a7f3d0', background: 'rgba(34,197,94,.08)', borderRadius: 10, padding: '7px 10px' }}>
+              🔒 Видео обрабатывается только на твоём телефоне и никуда не отправляется{' '}
+              <button
+                type="button"
+                onClick={() => go('/privacy')}
+                style={{ background: 'none', border: 0, padding: 0, color: '#7dd3fc', fontSize: 11.5, textDecoration: 'underline', cursor: 'pointer' }}
+              >
+                Подробнее
+              </button>
+            </div>
+            <button className="btn btn-primary btn-block mt12" style={{ fontSize: 17, padding: '15px 18px' }} onClick={() => void startCamera()}>
               {camError ? 'Попробовать снова' : hud.reps > 0 ? 'Включить камеру и продолжить' : 'Включить камеру'}
             </button>
           </div>
@@ -2047,19 +2197,19 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
         {cameraOn && (
           <div className="row" style={{ gap: 8 }}>
-            <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={stopCamera}>Выключить камеру</button>
+            <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={handleStopCameraClick}>Выключить камеру</button>
             {!duelLike && <button className="btn btn-outline btn-sm" onClick={() => resetLocalCounter()}>Сбросить счёт</button>}
             {duelLike && !roundBusy && <button className="btn btn-outline btn-sm" onClick={() => { resetLocalCounter(); sendPeer({ t: 'n', n: 0 }); }}>Сбросить счёт</button>}
           </div>
         )}
 
-        {!duelLike && (
+        {!duelLike && (cameraOn || hud.reps > 0) && (
           <>
             <button className="btn btn-primary btn-block" style={{ fontSize: 18, padding: '16px 18px' }} disabled={hud.reps < 1 || finishing} onClick={() => void finishSet()}>
-              {finishing ? 'Записываю результат…' : hud.reps >= 1 ? `Завершить подход (${hud.reps})` : 'Сделай хотя бы 1 повторение'}
+              {finishing ? 'Записываю результат…' : hud.reps >= 1 ? `Завершить подход (${hud.reps})` : 'Двигайся — Огурчик считает'}
             </button>
-            {hud.reps > 0 && (
-              <button className="btn btn-outline btn-sm btn-block" disabled={finishing} onClick={() => { resetLocalCounter(); pushToast('Счёт сброшен — начинаем чистый подход', 'info'); }}>Сброс</button>
+            {!cameraOn && hud.reps > 0 && (
+              <button className="btn btn-dark btn-sm btn-block" disabled={finishing} onClick={() => resetLocalCounter()}>Сбросить счёт</button>
             )}
           </>
         )}
@@ -2129,8 +2279,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       {/* Free / daily / challenge result modal */}
       {finishOpen && summary && (
         <ModalShell>
-          <Mascot size={150} mood={finalMascot.mood} line={finalMascot.line} />
-          <h2 className="h1 mt12">
+          <div style={{ paddingTop: 64, marginBottom: 2 }}>
+            <Mascot size={110} mood={finalMascot.mood} line={finalMascot.line} />
+          </div>
+          <h2 className="h1 mt8">
             {summary.reps === 0 ? 'Пока 0 повторений' : mode === 'challenge' ? (summary.reps > targetReps ? 'Победа в вызове!' : summary.reps === targetReps ? 'Ничья в вызове!' : 'Вызов не покорился') : 'Подход засчитан!'}
           </h2>
 
@@ -2142,7 +2294,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             </>
           ) : (
             <>
-              <div className="grid2 mt16" style={{ gap: 8 }}>
+              <div className="grid2 mt12" style={{ gap: 8 }}>
                 <StatTile label="Повторений" value={String(summary.reps)} accent="#4ade80" />
                 <StatTile label="Лучшая серия" value={String(summary.bestSet)} accent="#7dd3fc" />
                 <StatTile label="Время" value={`${summary.durationSec} с`} />
@@ -2150,11 +2302,29 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
               </div>
 
               <div className="row center mt12" style={{ justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span className="chip chip-green">+{workoutResult?.xpGained || 0} XP</span>
-                {workoutResult?.coinsGained ? <span className="chip chip-gold">+{workoutResult.coinsGained} монет</span> : null}
+                {(workoutResult?.xpGained ?? 0) > 0 && <span className="chip chip-green">+{workoutResult?.xpGained} XP</span>}
+                {(workoutResult?.coinsGained ?? 0) > 0 && <span className="chip chip-gold">+{workoutResult?.coinsGained} монет</span>}
                 {finishing && <span className="chip chip-blue">Сохраняем на сервере…</span>}
-                {summary.offline && <span className="chip" style={{ background: 'rgba(239,68,68,.15)', color: '#fca5a5' }}>Офлайн — результат на устройстве</span>}
+                {manualSyncOk && !summary.offline && !workoutResult && <span className="chip chip-green">Отправлено на сервер ✓</span>}
+                {!summary.offline && !finishing && workoutResult && !workoutResult.xpGained && (
+                  <span className="chip chip-green">Записано на сервере ✓</span>
+                )}
               </div>
+
+              {summary.offline && (
+                <div className="card mt12" style={{ padding: 13, textAlign: 'left', background: 'rgba(34,197,94,.10)', borderColor: 'rgba(74,222,128,.38)' }}>
+                  <div className="small" style={{ color: '#bbf7d0', lineHeight: 1.4, fontSize: 12.5 }}>
+                    Сохранено на устройстве. Результат не потеряется — отправим автоматически при появлении сети.
+                  </div>
+                  <button
+                    className="btn btn-primary btn-block mt12"
+                    disabled={sendingPending}
+                    onClick={() => void syncPendingNow(true)}
+                  >
+                    {sendingPending ? 'Отправляем…' : 'Отправить сейчас'}
+                  </button>
+                </div>
+              )}
 
               {(workoutResult || mainQuest) && (
                 <div className="card mt12" style={{ textAlign: 'left', padding: 14, background: 'rgba(255,255,255,.03)' }}>
@@ -2164,13 +2334,14 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                   </div>
                   {mainQuest && (
                     <div className="mt12">
-                      <div className="row between small muted"><span>Дневная цель</span><span>{Math.min(mainQuest.progress, mainQuest.target)} / {mainQuest.target}</span></div>
-                      <div className="bar bar-gold mt8"><i style={{ width: `${Math.min(100, (mainQuest.progress / Math.max(1, mainQuest.target)) * 100)}%` }} /></div>
+                      <div className="row between small muted"><span>Дневная цель</span><span>{modalGoalProgress} / {mainQuest.target}</span></div>
+                      <div className="bar bar-gold mt8"><i style={{ width: `${Math.min(100, (modalGoalProgress / Math.max(1, mainQuest.target)) * 100)}%` }} /></div>
                     </div>
                   )}
                   {mainQuest && mainQuest.completed && !mainQuest.claimed && !rewardClaimed && (
                     <button
                       className="btn btn-gold btn-block mt12"
+                      style={{ fontSize: 15, padding: '13px 16px', boxShadow: '0 0 24px rgba(251,191,36,.28)' }}
                       disabled={claimingReward}
                       onClick={async () => { setClaimingReward(true); const ok = await claimQuest('main'); setClaimingReward(false); if (ok) setRewardClaimed(true); }}
                     >
@@ -2191,94 +2362,90 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                   ) : summary.reps === targetReps ? (
                     <div className="small mt8" style={{ color: '#fde68a' }}>Ничья! Чтобы победить, нужно хотя бы одно повторение больше.</div>
                   ) : (
-                    <>
-                      <div className="small mt8" style={{ color: '#fca5a5' }}>До рекорда не хватило {targetReps - summary.reps} повторений</div>
-                      <button className="btn btn-primary btn-block mt12" onClick={startAnotherSet}>Ещё попытка</button>
-                    </>
+                    <div className="small mt8" style={{ color: '#fca5a5' }}>До рекорда не хватило {targetReps - summary.reps} повторений</div>
                   )}
                 </div>
               )}
 
-              {mode !== 'challenge' && workoutResult?.workoutId && (
-                <div className="card mt12" style={{ textAlign: 'left', padding: 14 }}>
-                  {!createdChallenge ? (
-                    <button
-                      className="btn btn-secondary btn-block"
-                      disabled={creatingChallenge}
-                      onClick={async () => {
-                        if (!workoutResult.workoutId) return;
-                        setCreatingChallenge(true);
-                        const chal = await createChallenge(workoutResult.workoutId);
-                        setCreatingChallenge(false);
-                        if (chal) setCreatedChallenge(chal);
-                      }}
-                    >
-                      {creatingChallenge ? 'Создаём вызов…' : 'Бросить вызов другу с этим результатом'}
-                    </button>
-                  ) : (
-                    <>
-                      <div className="bold small mb8">Ссылка на вызов готова:</div>
-                      <div className="small" style={{ wordBreak: 'break-all', userSelect: 'all', color: '#7dd3fc', background: '#0f172a', padding: 10, borderRadius: 12 }}>
-                        https://t.me/pushupbattleapp_bot/pushupbattle?startapp={createdChallenge.code}
-                      </div>
-                      <div className="row mt8" style={{ gap: 8 }}>
+              <details className="mt12" style={{ textAlign: 'left' }} open={search.cal === '1' ? true : undefined}>
+                <summary style={{ cursor: 'pointer', textAlign: 'center', fontSize: 12.5, color: '#94a3b8', fontWeight: 700, padding: '6px 0' }}>
+                  Поделиться результатом · калибровка
+                </summary>
+                <div className="col mt8" style={{ gap: 10 }}>
+                  {mode !== 'challenge' && workoutResult?.workoutId && (
+                    <div className="card" style={{ textAlign: 'left', padding: 14 }}>
+                      {!createdChallenge ? (
                         <button
-                          className="btn btn-primary btn-sm"
-                          style={{ flex: 1 }}
-                          onClick={() => {
-                            const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}`;
-                            shareUrl(link, `Я сделал ${summary.reps} ${(EXERCISE_NAMES[ex] || ex).toLowerCase()} с камерой в Pushup Battle! Сможешь больше? Проверь на камере!`);
-                          }}
-                        >Отправить в Telegram</button>
-                        <button
-                          className="btn btn-outline btn-sm"
-                          style={{ flex: 1 }}
+                          className="btn btn-secondary btn-block"
+                          disabled={creatingChallenge}
                           onClick={async () => {
-                            const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}`;
-                            const ok = await copyText(link);
-                            if (ok) { setCopied(true); setTimeout(() => setCopied(false), 2200); }
+                            if (!workoutResult.workoutId) return;
+                            setCreatingChallenge(true);
+                            const chal = await createChallenge(workoutResult.workoutId);
+                            setCreatingChallenge(false);
+                            if (chal) setCreatedChallenge(chal);
                           }}
-                        >{copied ? 'Скопировано ✓' : 'Скопировать'}</button>
-                      </div>
-                    </>
+                        >
+                          {creatingChallenge ? 'Создаём вызов…' : 'Бросить вызов другу с этим результатом'}
+                        </button>
+                      ) : (
+                        <>
+                          <div className="bold small mb8">Ссылка на вызов готова:</div>
+                          <div className="small" style={{ wordBreak: 'break-all', userSelect: 'all', color: '#7dd3fc', background: '#0f172a', padding: 10, borderRadius: 12 }}>
+                            https://t.me/pushupbattleapp_bot/pushupbattle?startapp={createdChallenge.code}
+                          </div>
+                          <div className="row mt8" style={{ gap: 8 }}>
+                            <button
+                              className="btn btn-primary btn-sm"
+                              style={{ flex: 1 }}
+                              onClick={() => {
+                                const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}`;
+                                shareUrl(link, `Я сделал ${summary.reps} ${(EXERCISE_NAMES[ex] || ex).toLowerCase()} с камерой в Pushup Battle! Сможешь больше? Проверь на камере!`);
+                              }}
+                            >Отправить в Telegram</button>
+                            <button
+                              className="btn btn-outline btn-sm"
+                              style={{ flex: 1 }}
+                              onClick={async () => {
+                                const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}`;
+                                const ok = await copyText(link);
+                                if (ok) { setCopied(true); setTimeout(() => setCopied(false), 2200); }
+                              }}
+                            >{copied ? 'Скопировано ✓' : 'Скопировать'}</button>
+                          </div>
+                        </>
+                      )}
+                    </div>
                   )}
-                </div>
-              )}
 
-              {search.cal === '1' && (
-                <div className="card mt12" style={{ padding: 14, borderColor: 'rgba(56,189,248,.4)' }}>
-                  {calDone ? (
-                    <>
-                      <div className="bold" style={{ color: '#4ade80' }}>Готово! Цели подстроены под тебя</div>
-                      <button className="btn btn-primary btn-block mt12" onClick={() => go('/')}>На главную</button>
-                    </>
-                  ) : (
-                    <button
-                      className="btn btn-secondary btn-block"
-                      disabled={calSaving}
-                      onClick={async () => {
-                        const base = summary.bestSet || summary.reps;
-                        setCalSaving(true);
-                        const p = profile?.baselines;
-                        const ok = await calibrate(
-                          ex === 'push' ? base : (p?.push || 10),
-                          ex === 'squat' ? base : (p?.squat || 10),
-                          ex === 'situp' ? base : (p?.situp || 10),
-                        );
-                        setCalSaving(false);
-                        if (ok) setCalDone(true);
-                      }}
-                    >{calSaving ? 'Настраиваем…' : `Сделать мой базовый уровень (${summary.bestSet})`}</button>
-                  )}
+                  <div className="card" style={{ padding: 14, borderColor: 'rgba(56,189,248,.4)' }}>
+                    {calDone ? (
+                      <div className="bold small center" style={{ color: '#4ade80', textAlign: 'center' }}>Готово! Цели подстроены под тебя ✓</div>
+                    ) : (
+                      <button
+                        className="btn btn-secondary btn-block"
+                        disabled={calSaving}
+                        onClick={async () => {
+                          const base = summary.bestSet || summary.reps;
+                          setCalSaving(true);
+                          const p = profile?.baselines;
+                          const ok = await calibrate(
+                            ex === 'push' ? base : (p?.push || 10),
+                            ex === 'squat' ? base : (p?.squat || 10),
+                            ex === 'situp' ? base : (p?.situp || 10),
+                          );
+                          setCalSaving(false);
+                          if (ok) setCalDone(true);
+                        }}
+                      >{calSaving ? 'Настраиваем…' : `Сделать мой базовый уровень (${summary.bestSet})`}</button>
+                    )}
+                  </div>
                 </div>
-              )}
+              </details>
 
               <div className="col mt16" style={{ gap: 8 }}>
                 <button className="btn btn-primary btn-block" onClick={startAnotherSet}>Ещё подход</button>
-                <div className="row" style={{ gap: 8 }}>
-                  <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={() => go('/')}>На главную</button>
-                  <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={() => go('/duel')}>В дуэль с другом</button>
-                </div>
+                <button className="btn btn-dark btn-block" onClick={() => go('/')}>На главную</button>
               </div>
             </>
           )}

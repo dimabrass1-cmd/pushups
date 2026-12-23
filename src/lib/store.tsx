@@ -29,7 +29,7 @@ export interface StoreShape {
   calibrate: (push: number, squat: number, situp: number) => Promise<boolean>;
   saveSettings: (opts: { tz?: string; pushEnabled?: boolean; pushHour?: number }) => Promise<boolean>;
   claimChest: () => Promise<any | null>;
-  recordWorkout: (args: { exercise: string; reps: number; bestSet: number; durationSec: number; context?: string; challengeCode?: string }) => Promise<WorkoutResult | null>;
+  recordWorkout: (args: { exercise: string; reps: number; bestSet: number; durationSec: number; context?: string; challengeCode?: string }, opts?: { silent?: boolean }) => Promise<WorkoutResult | null>;
   reportDuel: (args: { room: string; ex: string; myScore: number; oppScore: number; oppPid?: string | null; submit?: boolean }) => Promise<any | null>;
   createChallenge: (workoutId: string) => Promise<ChallengeInfo | null>;
   getChallenge: (code: string) => Promise<ChallengeInfo | null>;
@@ -296,11 +296,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return null;
   }, [wrapAction, mascotSay]);
 
-  const recordWorkout = useCallback(async (args: { exercise: string; reps: number; bestSet: number; durationSec: number; context?: string; challengeCode?: string }) => {
-    const r = await wrapAction(() => apiCall('record_workout', {
+  const recordWorkout = useCallback(async (args: { exercise: string; reps: number; bestSet: number; durationSec: number; context?: string; challengeCode?: string }, opts?: { silent?: boolean }) => {
+    const payload = {
       exercise: args.exercise, reps: args.reps, bestSet: args.bestSet,
       durationSec: args.durationSec, context: args.context || 'free', challengeCode: args.challengeCode || undefined,
-    }));
+    };
+    let r: any;
+    if (opts?.silent) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+      try {
+        r = await apiCall('record_workout', payload);
+        if (!r || r.ok === false) return { ok: false } as any;
+        applyProfile(r.profile);
+        if (r.quests) setQuests(r.quests.map(normQuest));
+      } catch {
+        return null;
+      }
+    } else {
+      r = await wrapAction(() => apiCall('record_workout', payload));
+    }
     if (r?.ok) {
       if (r.weekActiveDays !== undefined) setWeekActiveDays(r.weekActiveDays);
       if (r.weekChestReady !== undefined) setWeekChestReady(Boolean(r.weekChestReady));
@@ -345,7 +359,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       track('workout_complete', { ex: args.exercise, reps: args.reps, context: args.context || 'free' });
     }
     return r as WorkoutResult;
-  }, [wrapAction, handleAchievements, track]);
+  }, [wrapAction, applyProfile, handleAchievements, track]);
 
   const reportDuel = useCallback(async (args: { room: string; ex: string; myScore: number; oppScore: number; oppPid?: string | null; submit?: boolean }) => {
     try {

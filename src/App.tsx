@@ -7,6 +7,8 @@ import { TrainPage } from './pages/TrainPage';
 import { DuelPage } from './pages/DuelPage';
 import { LeaguePage } from './pages/LeaguePage';
 import { ProfilePage } from './pages/ProfilePage';
+import { preloadPoseModel } from './lib/posePreload';
+import { flushPendingWorkouts } from './lib/pendingWorkouts';
 
 type Route = { path: string; query: Record<string, string>; raw: string };
 
@@ -107,7 +109,7 @@ function LegalPage({ kind, go }: { kind: 'privacy' | 'terms'; go: (to: string) =
               <p style={{ margin: 0 }}><b>Камера остаётся на твоём телефоне.</b> Видео и снимки с камеры обрабатываются прямо в браузере Telegram (MediaPipe). Мы не записываем, не отправляем и не храним видео с твоей камерой на сервере.</p>
               <p style={{ margin: 0 }}><b>Какие данные сохраняются в профиле:</b> имя, никнейм и ID Telegram (для входа и профиля), количество засчитанных повторений, результаты тренировок, рейтинг ELO, уровень, монеты, серия дней и задания.</p>
               <p style={{ margin: 0 }}><b>Уведомления:</b> если ты нажал Start в боте @pushupbattleapp_bot и включил напоминания в профиле, бот может присылать сообщения от имени Огурчика. Отключить их можно в любой момент переключателем в «Профиле» или блокировкой бота.</p>
-              <p style={{ margin: 0 }}><b>Аналитика:</b> мы собираем обезличенные технические события (открыл приложение, начал/завершил тренировку, получил награду), чтобы улучшать стабильность и мотивацию.</p>
+              <p style={{ margin: 0 }}><b>Данные и аналитика:</b> мы не отправляем видео на сервер, не используем рекламные трекеры и не собираем фоновую аналитику поведения.</p>
             </>
           ) : (
             <>
@@ -178,6 +180,37 @@ export default function App() {
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
   }, [route.path]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Warm pose model in background after main screen is ready (skip on saveData)
+  useEffect(() => {
+    if (!store.ready || !store.profile) return;
+    try {
+      if ((navigator as any).connection?.saveData) return;
+    } catch {}
+    let idleId: any = null;
+    const timer = setTimeout(() => {
+      const ric = (window as any).requestIdleCallback as undefined | ((cb: () => void, o?: { timeout: number }) => number);
+      if (ric) idleId = ric(() => { void preloadPoseModel(); }, { timeout: 4000 });
+      else void preloadPoseModel();
+    }, 1800);
+    return () => {
+      clearTimeout(timer);
+      if (idleId != null && (window as any).cancelIdleCallback) (window as any).cancelIdleCallback(idleId);
+    };
+  }, [store.ready, store.profile?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Flush offline-saved workouts once on ready and whenever network comes back
+  useEffect(() => {
+    if (!store.ready || !store.profile) return;
+    let disposed = false;
+    const run = () => {
+      if (disposed || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+      void flushPendingWorkouts(store.recordWorkout, { silent: true });
+    };
+    const t = setTimeout(run, 2500);
+    window.addEventListener('online', run);
+    return () => { disposed = true; clearTimeout(t); window.removeEventListener('online', run); };
+  }, [store.ready, store.profile?.id, store.recordWorkout]);
 
   const isTrain = route.path === '/train';
   const activeTab = route.path === '/' ? '/' : route.path.startsWith('/league') ? '/league' : route.path.startsWith('/duel') ? '/duel' : '/profile';

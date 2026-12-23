@@ -43,7 +43,26 @@ img { -webkit-user-drag: none; }
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .center { text-align: center; }
 .muted { color: var(--muted); }
-.small { font-size: 12px; line-height: 1.35; }
+.small { font-size: 13px; line-height: 1.4; }
+body.home-calm {
+  background-color: #1a2236;
+  background-image:
+    radial-gradient(680px 340px at 50% -10%, rgba(34, 197, 94, 0.11), transparent 70%),
+    radial-gradient(560px 400px at 110% 35%, rgba(56, 189, 248, 0.07), transparent 65%);
+}
+body.home-calm .topbar { background: rgba(26,34,54,.92); }
+.home-page { padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px)); }
+.home-page .card { background: linear-gradient(180deg, rgba(255,255,255,.04), transparent), #222c44; border-color: rgba(255,255,255,.1); }
+.home-page .card-green { border-color: rgba(34,197,94,.32); box-shadow: 0 6px 24px rgba(34,197,94,.06); }
+.home-page .small { font-size: 13.5px; }
+.home-page p { font-size: 14.5px; }
+.home-eyebrow { font-size: 11.5px; font-weight: 800; letter-spacing: 1.1px; color: #86efac; }
+.home-link-btn { background: transparent; color: #94a3b8; font-size: 13px; font-weight: 700; padding: 8px 6px; text-decoration: underline; text-underline-offset: 3px; }
+.home-details summary { cursor: pointer; list-style: none; user-select: none; }
+.home-details summary::-webkit-details-marker { display: none; }
+.home-details summary::after { content: ''; width: 7px; height: 7px; border-right: 2px solid #94a3b8; border-bottom: 2px solid #94a3b8; transform: rotate(45deg); margin: 0 4px; transition: transform .15s ease; flex-shrink: 0; }
+.home-details[open] summary::after { transform: rotate(225deg); margin-bottom: 5px; }
+.home-details[open] > summary { margin-bottom: 2px; }
 .bold { font-weight: 800; }
 .h1 { font-family: 'Rubik', 'Nunito', sans-serif; font-size: 23px; font-weight: 900; line-height: 1.15; margin: 0; letter-spacing: -0.02em; }
 .h2 { font-size: 17px; font-weight: 900; line-height: 1.2; margin: 0; }
@@ -68,7 +87,7 @@ img { -webkit-user-drag: none; }
 .btn-dark { background: #2a324a; color: #f1f5f9; border-bottom: 4px solid #171d2c; }
 .btn-outline { background: transparent; color: #e2e8f0; border: 2px solid #2d3752; border-bottom-width: 4px; border-bottom-color: #232b42; }
 .btn-danger { background: var(--red); color: #fff; border-bottom: 4px solid #b91c1c; }
-.btn-sm { padding: 8px 12px; font-size: 12.5px; border-radius: 12px; border-bottom-width: 3px; min-height: 36px; }
+.btn-sm { padding: 8px 12px; font-size: 13px; border-radius: 12px; border-bottom-width: 3px; min-height: 36px; }
 .btn-block { width: 100%; }
 
 .chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 800; background: rgba(255,255,255,.08); color: #e2e8f0; white-space: nowrap; }
@@ -90,7 +109,7 @@ img { -webkit-user-drag: none; }
 .select option { background: #1c2234; color: #fff; }
 
 .seg { display: flex; background: #121724; border: 1px solid var(--border); border-radius: 16px; padding: 4px; gap: 4px; }
-.seg button { flex: 1; min-width: 0; padding: 9px 8px; border-radius: 12px; font-weight: 800; font-size: 13px; background: transparent; color: var(--muted); border: 0; cursor: pointer; transition: background .15s, color .15s; }
+.seg button { flex: 1; min-width: 0; padding: 9px 8px; border-radius: 12px; font-weight: 800; font-size: 13.5px; background: transparent; color: var(--muted); border: 0; cursor: pointer; transition: background .15s, color .15s; }
 .seg button.active { background: var(--green); color: var(--green-ink); }
 
 .list-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 0; border-bottom: 1px solid rgba(255,255,255,.06); }
@@ -122,7 +141,7 @@ img { -webkit-user-drag: none; }
 .bn-in { max-width: 560px; margin: 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; }
 .bn-btn {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  background: transparent; border: 0; color: #7c8aa5; font-size: 10.5px; font-weight: 800; padding: 5px 2px;
+  background: transparent; border: 0; color: #7c8aa5; font-size: 12px; font-weight: 800; padding: 5px 2px; white-space: nowrap;
   border-radius: 12px; cursor: pointer; font-family: inherit;
 }
 .bn-btn svg { width: 23px; height: 23px; }
