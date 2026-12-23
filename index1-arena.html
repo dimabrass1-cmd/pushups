@@ -283,9 +283,9 @@ let rt={push:t(`exPush`),squat:t(`exSquat`),situp:t(`exSitup`)};function it(){me
 #pb-profile-card .pb-stat b{display:block;font-size:18px;font-weight:900}
 #pb-profile-card .pb-stat span{font-size:11px;color:#94a3b8;font-weight:700}
 #pb-profile-card .pb-btns{display:flex;gap:8px;margin-top:12px}
-#pb-profile-card button.pb-btn{flex:1;border:none;border-radius:14px;padding:11px 10px;font-weight:800;font-size:13px;cursor:pointer}
-#pb-profile-card button.pb-main{background:#22c55e;color:#062412}
-#pb-profile-card button.pb-sec{background:rgba(148,163,184,.12);color:inherit}
+#pb-profile-card .pb-btn{display:block;text-align:center;text-decoration:none;flex:1;border:none;border-radius:14px;padding:11px 10px;font-weight:800;font-size:13px;cursor:pointer}
+#pb-profile-card .pb-main{background:#22c55e;color:#062412}
+#pb-profile-card .pb-sec{background:rgba(148,163,184,.12);color:inherit}
 #pb-profile-card .pb-hist{margin-top:14px}
 #pb-profile-card .pb-hist-title{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:#94a3b8;margin-bottom:6px}
 #pb-profile-card .pb-hist-item{display:flex;justify-content:space-between;font-size:12px;font-weight:700;padding:6px 0;border-top:1px solid rgba(148,163,184,.12)}
@@ -385,8 +385,8 @@ function renderProfileCard(){
       <div class="pb-stat"><b>${wr}</b><span>WR</span></div>
     </div>
     <div class="pb-btns">
-      <button type="button" class="pb-btn pb-main" data-pb-action="ranked">${lang==='ru'?'Рейтинговый бой':'Ranked battle'}</button>
-      <button type="button" class="pb-btn pb-sec" data-pb-action="duel">${lang==='ru'?'По коду':'Friend code'}</button>
+      <a class="pb-btn pb-main" href="#/train?ex=push&mm=1">${lang==='ru'?'Рейтинговый бой':'Ranked battle'}</a>
+      <a class="pb-btn pb-sec" href="#/duel">${lang==='ru'?'По коду':'Friend code'}</a>
     </div>
     <div class="pb-hist">
       <div class="pb-hist-title">${lang==='ru'?'Последние бои':'Recent battles'}</div>
@@ -419,13 +419,7 @@ function ensureProfileCard(){
   renderProfileCard();
 }
 
-document.addEventListener('click', (ev) => {
-  const btn = ev.target && ev.target.closest ? ev.target.closest('[data-pb-action]') : null;
-  if(!btn) return;
-  const act = btn.getAttribute('data-pb-action');
-  if(act === 'ranked') location.hash = '#/train?ex=push&mm=1';
-  else if(act === 'duel') location.hash = '#/duel';
-});
+
 
 let ensureScheduled = false;
 const domObserver = new MutationObserver(() => {
