@@ -36,7 +36,7 @@ export function initTelegram() {
     });
 
     let fullscreenUnsupported = false;
-    let gestureRetryDone = false;
+    let tapAttempts = 0;
     const canRequestFs = typeof tg.requestFullscreen === 'function';
     const tryFullscreen = () => {
       if (!canRequestFs || fullscreenUnsupported || tg.isFullscreen) return;
@@ -48,12 +48,19 @@ export function initTelegram() {
         if (e?.error === 'UNSUPPORTED') fullscreenUnsupported = true;
       });
       setTimeout(tryFullscreen, 50);
-      const onFirstTap = () => {
-        if (gestureRetryDone) return;
-        gestureRetryDone = true;
-        if (!tg.isFullscreen) tryFullscreen();
+      const onTap = () => {
+        if (fullscreenUnsupported || tg.isFullscreen) {
+          window.removeEventListener('pointerdown', onTap);
+          return;
+        }
+        if (tapAttempts >= 3) {
+          window.removeEventListener('pointerdown', onTap);
+          return;
+        }
+        tapAttempts++;
+        tryFullscreen();
       };
-      window.addEventListener('pointerdown', onFirstTap, { once: true, passive: true });
+      window.addEventListener('pointerdown', onTap, { passive: true });
     }
 
     if (tg.initData) {
