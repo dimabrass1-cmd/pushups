@@ -331,3 +331,36 @@ test('crunches (abs): partial curl-ups returning short of full floor contact are
   }
   assert.equal(eng.reps, 6, `expected 6 partial crunches, got ${eng.reps}`);
 });
+
+test('crunches: raised angle threshold rejects 12-deg twitches, counts 20-deg crunches and blocks sit-down from upright sitting', () => {
+  const eng = new RepEngine('situp');
+  let t = runSeq(eng, Array.from({ length: 14 }, () => crunchOnlyTorsoLm({ torsoDeg: 3 }))).endTs + 300;
+  // weak 12-deg shoulder lifts
+  for (let r = 0; r < 4; r++) {
+    const seq = [
+      ...ramp(3, 15, 8, a => crunchOnlyTorsoLm({ torsoDeg: a })),
+      ...Array.from({ length: 3 }, () => crunchOnlyTorsoLm({ torsoDeg: 15 })),
+      ...ramp(15, 3, 8, a => crunchOnlyTorsoLm({ torsoDeg: a })),
+    ];
+    t = runSeq(eng, seq, t).endTs + 300;
+  }
+  assert.equal(eng.reps, 0, `weak 12-deg lifts must not count, got ${eng.reps}`);
+
+  // sit upright (82 deg) then lie back down: must NOT count
+  t = runSeq(eng, Array.from({ length: 10 }, () => crunchOnlyTorsoLm({ torsoDeg: 82 })), t).endTs;
+  t = runSeq(eng, ramp(82, 4, 16, a => crunchOnlyTorsoLm({ torsoDeg: a })), t).endTs;
+  t = runSeq(eng, Array.from({ length: 10 }, () => crunchOnlyTorsoLm({ torsoDeg: 4 })), t).endTs + 300;
+  assert.equal(eng.reps, 0, `sitting down from upright must not count, got ${eng.reps}`);
+
+  // real 22-deg partial crunches returning to ~8 deg (not full floor)
+  for (let r = 0; r < 5; r++) {
+    const seq = [
+      ...ramp(5, 26, 10, a => crunchOnlyTorsoLm({ torsoDeg: a })),
+      ...Array.from({ length: 3 }, () => crunchOnlyTorsoLm({ torsoDeg: 26 })),
+      ...ramp(26, 7, 10, a => crunchOnlyTorsoLm({ torsoDeg: a })),
+      ...Array.from({ length: 6 }, () => crunchOnlyTorsoLm({ torsoDeg: 6 })),
+    ];
+    t = runSeq(eng, seq, t).endTs + 300;
+  }
+  assert.equal(eng.reps, 5, `expected 5 real crunches, got ${eng.reps}`);
+});

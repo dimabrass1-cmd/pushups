@@ -7,18 +7,9 @@ import {
   EXERCISE_NAMES, STREAK_FREEZE_COST, MAX_FREEZES, WEEK_CHEST_GOAL_DAYS,
 } from '../game/config.mjs';
 import { pickLine } from '../game/mascotLines.mjs';
+import { useI18n } from '../lib/i18n';
 
 const EX_NAMES = EXERCISE_NAMES as unknown as Record<string, string>;
-
-const EX_OPTIONS = [
-  { key: 'push', label: 'Отжимания', icon: '💪' },
-  { key: 'squat', label: 'Приседания', icon: '🦵' },
-  { key: 'situp', label: 'Скручивания', icon: '🔥' },
-];
-
-function exName(ex: string): string {
-  return EX_NAMES[ex] || 'Отжимания';
-}
 
 function plural(n: number, one: string, few: string, many: string): string {
   const m10 = n % 10, m100 = n % 100;
@@ -26,7 +17,6 @@ function plural(n: number, one: string, few: string, many: string): string {
   if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
   return many;
 }
-
 
 function safePick(event: string, ctx?: Record<string, unknown>): string {
   try {
@@ -37,14 +27,8 @@ function safePick(event: string, ctx?: Record<string, unknown>): string {
   }
 }
 
-const CAL_OPTIONS = [
-  { label: 'До 5', hint: 'мягкий старт', push: 4, squat: 8, situp: 8 },
-  { label: '5–10', hint: 'базовый темп', push: 7, squat: 12, situp: 12 },
-  { label: '11–25', hint: 'уверенный уровень', push: 18, squat: 20, situp: 20 },
-  { label: 'Больше 25', hint: 'продвинутый', push: 32, squat: 30, situp: 30 },
-];
-
 export function HomePage({ go }: { go: (to: string) => void }) {
+  const { t: tr, lang } = useI18n();
   const store = useStore();
   const {
     ready, offline, error, profile, quests, recentWorkouts, mascotLine, mascotMood, mascotSay, track,
@@ -117,6 +101,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
 
   const homeLine = useMemo(() => {
     if (mascotLine) return mascotLine;
+    if (lang !== 'ru') return mainDone ? tr('ml.goalDone') : tr('home.mascotDefault');
     if (!profile) return safePick('idle_home');
     if (profile.streakCurrent === 0 && !mainDone) return safePick('idle_home');
     const lastDay = (profile as unknown as { lastStreakDay?: string | null }).lastStreakDay;
@@ -127,7 +112,26 @@ export function HomePage({ go }: { go: (to: string) => void }) {
     if (mainDone) return safePick('goal_done');
     if (mainPct >= 50) return safePick('goal_half', { target: main?.target });
     return safePick('idle_home');
-  }, [mascotLine, profile, mainDone, mainPct, main?.target]);
+  }, [mascotLine, profile, mainDone, mainPct, main?.target, lang, tr]);
+
+  const exName = (ex: string): string => {
+    if (ex === 'squat') return tr('common.exSquat');
+    if (ex === 'situp') return tr('common.exCrunch');
+    return tr('common.exPush');
+  };
+
+  const EX_OPTIONS = [
+    { key: 'push', label: tr('common.exPush'), icon: '💪' },
+    { key: 'squat', label: tr('common.exSquat'), icon: '🦵' },
+    { key: 'situp', label: tr('common.exCrunch'), icon: '🔥' },
+  ];
+
+  const CAL_OPTIONS = [
+    { label: tr('home.calUpTo5'), hint: tr('home.calSoft'), push: 4, squat: 8, situp: 8 },
+    { label: tr('home.cal5to10'), hint: tr('home.calBase'), push: 7, squat: 12, situp: 12 },
+    { label: tr('home.cal11to25'), hint: tr('home.calConfident'), push: 18, squat: 20, situp: 20 },
+    { label: tr('home.calOver25'), hint: tr('home.calPro'), push: 32, squat: 30, situp: 30 },
+  ];
 
   const run = async (key: string, fn: () => Promise<unknown>) => {
     if (busy) return;
@@ -149,8 +153,8 @@ export function HomePage({ go }: { go: (to: string) => void }) {
       <div className="page home-page">
         <div className="card center mt16" style={{ padding: '40px 20px' }}>
           <Mascot size={120} mood="hype" />
-          <div className="h2 mt12">Огурчик загружается…</div>
-          <p className="muted">Готовим твою цель на сегодня</p>
+          <div className="h2 mt12">{tr('auto.home.loadingMascot', undefined, 'Огурчик загружается…')}</div>
+          <p className="muted">{tr('auto.home.preparingGoal', undefined, 'Готовим твою цель на сегодня')}</p>
           <div className="bar mt12"><i style={{ width: '45%' }} /></div>
         </div>
       </div>
@@ -162,9 +166,9 @@ export function HomePage({ go }: { go: (to: string) => void }) {
       <div className="page home-page">
         <div className="card center mt16" style={{ padding: '28px 20px' }}>
           <Mascot size={120} mood={offline ? 'rest' : 'idle'} />
-          <div className="h2 mt12">Профиль пока недоступен</div>
+          <div className="h2 mt12">{tr('auto.home.profileUnavailable', undefined, 'Профиль пока недоступен')}</div>
           <p className="muted mt8">
-            Открой мини-приложение в Telegram или проверь связь{error ? ` (${error})` : ''}. Тренировка с камерой уже работает!
+            {tr('auto.home.profileUnavailableHint', { err: error ? ` (${error})` : '' }, 'Открой мини-приложение в Telegram или проверь связь{err}. Тренировка с камерой уже работает!')}
           </p>
           <button
             type="button"
@@ -172,14 +176,14 @@ export function HomePage({ go }: { go: (to: string) => void }) {
             disabled={Boolean(busy)}
             onClick={() => run('refresh', async () => { await refresh(); })}
           >
-            {busy === 'refresh' ? 'Загружаем…' : 'Повторить загрузку'}
+            {busy === 'refresh' ? tr('auto.home.loadingBtn', undefined, 'Загружаем…') : tr('auto.home.retryLoading', undefined, 'Повторить загрузку')}
           </button>
           <button
             type="button"
             className="btn btn-dark btn-block mt12"
             onClick={() => go('/train?ex=push&mode=free')}
           >
-            Тренироваться без сервера
+            {tr('auto.home.trainOfflineBtn', undefined, 'Тренироваться без сервера')}
           </button>
         </div>
       </div>
@@ -201,7 +205,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
         <div className="row between" style={{ alignItems: 'flex-start' }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="bold" style={{ fontSize: 14.5 }}>{exName(q.exercise)}</div>
-            <div className="muted small mt8" style={{ marginTop: 3 }}>{q.progress} из {q.target} повторений</div>
+            <div className="muted small mt8" style={{ marginTop: 3 }}>{tr('auto.home.progressRepsFull', { cur: q.progress, target: q.target }, '{cur} из {target} повторений')}</div>
           </div>
           <div style={{ marginLeft: 8 }}>
             {q.claimed ? (
@@ -213,7 +217,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
                 disabled={Boolean(busy)}
                 onClick={() => run(q.code, async () => { await claimQuest(q.code); })}
               >
-                {busy === q.code ? '…' : 'Забрать'}
+                {busy === q.code ? '…' : tr('auto.home.claimShort', undefined, 'Забрать')}
               </button>
             ) : (
               <button
@@ -221,7 +225,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
                 className="btn btn-outline btn-sm"
                 onClick={() => { haptic('light'); go(`/train?ex=${ex}&mode=free`); }}
               >
-                Начать
+                {tr('auto.home.startShort', undefined, 'Начать')}
               </button>
             )}
           </div>
@@ -240,28 +244,28 @@ export function HomePage({ go }: { go: (to: string) => void }) {
       {freezeBanner && (
         <div className="card row mb12" style={{ border: '1px solid rgba(56,189,248,0.4)', background: 'rgba(56,189,248,0.1)', padding: '10px 14px' }}>
           <span>❄️</span>
-          <div className="small bold" style={{ color: '#7dd3fc' }}>Заморозка сработала — серия сохранена!</div>
+          <div className="small bold" style={{ color: '#7dd3fc' }}>{tr('home.freezeTriggered')}</div>
         </div>
       )}
 
       {/* Компактный статус дня */}
       <div className="row between" style={{ padding: '2px 2px 0' }}>
         <div>
-          <div className="home-eyebrow">СЕГОДНЯШНЯЯ ТРЕНИРОВКА</div>
-          <div className="h1 mt8" style={{ fontSize: 25 }}>День {dayNum}</div>
+          <div className="home-eyebrow">{tr('home.eyebrow')}</div>
+          <div className="h1 mt8" style={{ fontSize: 25 }}>{tr('home.dayN', { n: dayNum })}</div>
         </div>
       </div>
 
       {offline && (
         <div className="card row between mt12" style={{ padding: '8px 12px', borderColor: 'rgba(251,191,36,.25)' }}>
-          <span className="small muted" style={{ flex: 1 }}>Нет связи — прогресс на устройстве, обновим при сети</span>
+          <span className="small muted" style={{ flex: 1 }}>{tr('home.offlineBanner')}</span>
           <button
             type="button"
             className="btn btn-outline btn-sm"
             disabled={Boolean(busy)}
             onClick={() => run('refresh', async () => { await refresh(); })}
           >
-            {busy === 'refresh' ? '…' : 'Обновить'}
+            {busy === 'refresh' ? '…' : tr('common.refresh')}
           </button>
         </div>
       )}
@@ -269,19 +273,19 @@ export function HomePage({ go }: { go: (to: string) => void }) {
       {incomingChallenge && (
         <div className="card mt12" style={{ border: '1px solid rgba(251,191,36,.4)', background: 'linear-gradient(135deg, rgba(251,191,36,.1), rgba(34,197,94,.05)), #222c44' }}>
           <div className="row between">
-            <span className="chip chip-gold">⚔️ Входящий вызов</span>
+            <span className="chip chip-gold">⚔️ {tr('duel.incomingTitle')}</span>
             <button
               type="button"
-              aria-label="Закрыть вызов"
+              aria-label={tr('common.close')}
               onClick={() => clearIncomingChallenge()}
               style={{ border: 0, background: 'transparent', color: '#94a3b8', fontSize: 18, cursor: 'pointer', padding: '2px 6px' }}
             >
               ✕
             </button>
           </div>
-          <div className="bold mt8" style={{ fontSize: 17 }}>{incomingChallenge.creatorName} вызывает тебя!</div>
+          <div className="bold mt8" style={{ fontSize: 17 }}>{tr('auto.home.challengesYou', { name: incomingChallenge.creatorName }, '{name} вызывает тебя!')}</div>
           <p className="muted small" style={{ margin: '4px 0 0' }}>
-            {exName(incomingChallenge.exercise)} · его результат: {incomingChallenge.creatorReps} повт.
+            {tr('auto.home.incomingExScore', { ex: exName(incomingChallenge.exercise), n: incomingChallenge.creatorReps }, '{ex} · его результат: {n} повт.')}
           </p>
           <div className="row mt12">
             <button
@@ -295,10 +299,10 @@ export function HomePage({ go }: { go: (to: string) => void }) {
                 go(`/train?ex=${ch.exercise}&mode=challenge&ch=${ch.code}`);
               }}
             >
-              Принять
+              {tr('home.accept')}
             </button>
             <button type="button" className="btn btn-dark" onClick={() => clearIncomingChallenge()}>
-              Закрыть
+              {tr('common.close')}
             </button>
           </div>
         </div>
@@ -320,23 +324,27 @@ export function HomePage({ go }: { go: (to: string) => void }) {
           </div>
         </div>
 
-        <div className="mt12" style={{ fontSize: 12, fontWeight: 800, letterSpacing: '.06em', color: '#7dd3fc' }}>ТВОЯ ЦЕЛЬ НА СЕГОДНЯ</div>
+        <div className="mt12" style={{ fontSize: 12, fontWeight: 800, letterSpacing: '.06em', color: '#7dd3fc' }}>{tr('home.goalLabel')}</div>
         <h2 className="h1" style={{ fontSize: 28, lineHeight: 1.15, marginTop: 3 }}>
-          {main?.kind === 'recovery' ? 'День восстановления' : main ? `${main.target} ${main.exercise === 'squat' ? plural(main.target, 'приседание', 'приседания', 'приседаний') : main.exercise === 'situp' ? plural(main.target, 'скручивание', 'скручивания', 'скручиваний') : plural(main.target, 'отжимание', 'отжимания', 'отжиманий')}` : 'Тренировка дня'}
+          {main?.kind === 'recovery' ? tr('home.recoveryGoal') : main
+            ? (lang === 'ru'
+              ? `${main.target} ${main.exercise === 'squat' ? plural(main.target, 'приседание', 'приседания', 'приседаний') : main.exercise === 'situp' ? plural(main.target, 'скручивание', 'скручивания', 'скручиваний') : plural(main.target, 'отжимание', 'отжимания', 'отжиманий')}`
+              : tr('auto.home.goalCountEx', { n: main.target, ex: exName(main.exercise) }, '{n} {ex}'))
+            : tr('home.goalDefault')}
         </h2>
         <p className="muted" style={{ margin: '6px 0 0' }}>
           {main?.kind === 'recovery'
-            ? 'Мягкий темп — серия идёт дальше.'
+            ? tr('home.recoveryNote')
             : yesterdayReps > 0
-              ? `Вчера было ${yesterdayReps}. Сегодня немного больше!`
-              : 'Огурчик ждёт тебя!'}
+              ? tr('home.yesterdayMore', { n: yesterdayReps })
+              : tr('home.waiting')}
         </p>
 
         {main && (
           <>
             <div className="row between mt16 mb8">
               <span className="bold" style={{ fontSize: 18 }}>
-                {main.progress} из {main.target} повторений
+                {tr('auto.home.progressRepsFull', { cur: main.progress, target: main.target }, '{cur} из {target} повторений')}
               </span>
               <span className="muted small">{Math.round(mainPct)}%</span>
             </div>
@@ -347,7 +355,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
                 <span className="chip chip-blue">+{main.xpReward} XP</span>
                 <span className="chip chip-gold">+{main.coinReward} 💰</span>
               </div>
-              {mainClaimed && <span className="chip chip-green">Цель закрыта ✓</span>}
+              {mainClaimed && <span className="chip chip-green">{tr('home.claimedChip')}</span>}
             </div>
 
             {main.completed && !main.claimed && (
@@ -358,7 +366,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
                 disabled={busy === 'main'}
                 onClick={() => run('main', async () => { await claimQuest('main'); })}
               >
-                {busy === 'main' ? 'Забираем…' : 'Забрать награду'}
+                {busy === 'main' ? tr('home.claiming') : tr('home.getReward')}
               </button>
             )}
 
@@ -368,7 +376,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
               style={{ fontSize: 18, padding: '16px' }}
               onClick={() => startDaily(mainEx)}
             >
-              {main.progress > 0 ? 'Продолжить тренировку' : 'Начать тренировку'}
+              {main.progress > 0 ? tr('home.continueTraining') : tr('home.startTraining')}
             </button>
 
             <div className="row center mt8" style={{ gap: 6, justifyContent: 'center', flexWrap: 'nowrap' }}>
@@ -378,7 +386,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
                 style={{ color: '#7dd3fc', fontSize: 13.5, padding: '6px 0', whiteSpace: 'nowrap' }}
                 onClick={() => setShowExPicker((v) => !v)}
               >
-                Изменить упражнение
+                {tr('home.changeExercise')}
               </button>
               <span className="muted">·</span>
               <button
@@ -387,13 +395,13 @@ export function HomePage({ go }: { go: (to: string) => void }) {
                 style={{ color: '#7dd3fc', fontSize: 13.5, padding: '6px 0', whiteSpace: 'nowrap' }}
                 onClick={() => { haptic('light'); go(`/train?ex=${mainEx}&mode=free`); }}
               >
-                Свободная тренировка
+                {tr('home.freeTraining')}
               </button>
             </div>
 
             {showExPicker && (
               <div className="mt8" style={{ background: 'rgba(12,18,30,.35)', borderRadius: 14, padding: 10 }}>
-                <div className="small muted mb8">Что делаем сегодня? Сразу начнём:</div>
+                <div className="small muted mb8">{tr('home.pickExerciseHint')}</div>
                 <div className="col" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {EX_OPTIONS.map((o) => (
                     <button
@@ -415,7 +423,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
         {sideQuests.length > 0 && (
           <details className="home-details mt12" style={{ borderTop: '1px solid rgba(255,255,255,.08)' }}>
             <summary className="row between" style={{ paddingTop: 12 }}>
-              <span className="bold" style={{ fontSize: 14.5 }}>Ещё задания дня</span>
+              <span className="bold" style={{ fontSize: 14.5 }}>{tr('home.moreQuests')}</span>
               <span className="small muted">{sideQuests.filter((q) => q.claimed).length}/{sideQuests.length}</span>
             </summary>
             {sideQuests.map(renderSideQuest)}
@@ -426,19 +434,19 @@ export function HomePage({ go }: { go: (to: string) => void }) {
       {!profile.onboarded && (
         <div className="card mt12" style={{ padding: 14, border: '1px solid rgba(34,197,94,0.3)' }}>
           <div className="between">
-            <div className="bold" style={{ fontSize: 15 }}>Подстроим цель под тебя</div>
+            <div className="bold" style={{ fontSize: 15 }}>{tr('home.calibrateTitle')}</div>
             <button
               type="button"
               className="btn btn-sm"
               style={{ background: 'transparent', color: '#94a3b8', textDecoration: 'underline', padding: '4px 6px' }}
               disabled={Boolean(busy)}
               onClick={() => run('cal', async () => { await calibrate(8, 10, 10); })}
-            >Пропустить</button>
+            >{tr('common.skip')}</button>
           </div>
           <div className="grid2 mt8" style={{ gap: 8 }}>
             {CAL_OPTIONS.map((o) => (
               <button
-                key={o.label}
+                key={o.push}
                 type="button"
                 className="btn btn-dark btn-sm"
                 style={{ padding: '8px 6px', height: 'auto', flexDirection: 'column', gap: 1 }}
@@ -456,8 +464,8 @@ export function HomePage({ go }: { go: (to: string) => void }) {
       {/* Недельная цель */}
       <div className="card mt12">
         <div className="row between">
-          <div className="h2">Недельная цель</div>
-          <span className="chip">{weekActiveDays} из {goalDays} дней</span>
+          <div className="h2">{tr('home.weeklyGoal')}</div>
+          <span className="chip">{tr('home.weeklyProgress', { cur: weekActiveDays, target: goalDays })}</span>
         </div>
         <div className="bar mt12"><i style={{ width: `${Math.min(100, (weekActiveDays / goalDays) * 100)}%` }} /></div>
         <div className="mt12">
@@ -468,13 +476,13 @@ export function HomePage({ go }: { go: (to: string) => void }) {
               disabled={busy === 'chest'}
               onClick={() => run('chest', async () => { await claimChest(); })}
             >
-              {busy === 'chest' ? 'Открываем…' : 'Открыть сундук'}
+              {busy === 'chest' ? tr('auto.home.openingChest', undefined, 'Открываем…') : tr('home.chestReady')}
             </button>
           ) : weekChestClaimed ? (
-            <div className="chip chip-green">Сундук получен ✓</div>
+            <div className="chip chip-green">{tr('home.chestClaimed')}</div>
           ) : (
             <p className="muted small" style={{ margin: 0 }}>
-              Тренируйся {goalDays} дня в неделю — получишь сундук с монетами
+              {tr('home.weeklyChestHint', { n: goalDays })}
             </p>
           )}
         </div>
@@ -483,18 +491,18 @@ export function HomePage({ go }: { go: (to: string) => void }) {
       {/* Серия и восстановление */}
       <details className="card home-details mt12">
         <summary className="row between">
-          <span className="bold" style={{ fontSize: 15.5 }}>Серия и восстановление</span>
+          <span className="bold" style={{ fontSize: 15.5 }}>{tr('home.streakAndRecovery')}</span>
           <span className="small muted">🔥 {profile.streakCurrent} · ❄️ {profile.streakFreezes}</span>
         </summary>
 
         <div className="grid2 mt12">
           <div style={{ background: 'rgba(251,146,60,.09)', borderRadius: 12, padding: '10px 12px' }}>
-            <div className="h2">{profile.streakCurrent} <span className="small muted" style={{ fontWeight: 700 }}>дн.</span></div>
-            <div className="muted small">серия · рекорд {profile.streakBest}</div>
+            <div className="h2">{profile.streakCurrent} <span className="small muted" style={{ fontWeight: 700 }}>{tr('auto.home.daysShort', undefined, 'дн.')}</span></div>
+            <div className="muted small">{tr('auto.home.streakBestLine', { n: profile.streakBest }, 'серия · рекорд {n}')}</div>
           </div>
           <div style={{ background: 'rgba(56,189,248,.09)', borderRadius: 12, padding: '10px 12px' }}>
             <div className="h2">{profile.streakFreezes} / {maxFreezes}</div>
-            <div className="muted small">заморозки в запасе</div>
+            <div className="muted small">{tr('auto.home.freezesInStock', undefined, 'заморозки в запасе')}</div>
           </div>
         </div>
 
@@ -504,21 +512,21 @@ export function HomePage({ go }: { go: (to: string) => void }) {
           disabled={freezeDisabled}
           onClick={() => run('freeze', async () => {
             const ok = await buyFreeze();
-            if (!ok) pushToast('Проверь баланс монет или запас заморозок', 'info');
+            if (!ok) pushToast(tr('auto.home.freezeBalanceErr', undefined, 'Проверь баланс монет или запас заморозок'), 'info');
           })}
         >
           {busy === 'freeze'
-            ? 'Покупаем…'
+            ? tr('auto.home.buyingFreeze', undefined, 'Покупаем…')
             : profile.streakFreezes >= maxFreezes
-              ? `Максимум заморозок (${maxFreezes})`
+              ? `${tr('home.maxFreezes')} (${maxFreezes})`
               : profile.coins < freezeCost
-                ? `Заморозка · ${freezeCost} монет (не хватает)`
-                : `Купить заморозку · ${freezeCost} 💰`}
+                ? tr('auto.home.freezeInsufficient', { n: freezeCost }, 'Заморозка · {n} монет (не хватает)')
+                : tr('auto.home.freezeBuyBtn', { n: freezeCost }, 'Купить заморозку · {n} 💰')}
         </button>
 
         <div className="mt12" style={{ borderTop: '1px solid rgba(255,255,255,.07)', paddingTop: 12 }}>
           {main?.kind === 'recovery' ? (
-            <p className="muted small" style={{ margin: 0 }}>Сегодня уже лёгкий восстановительный день.</p>
+            <p className="muted small" style={{ margin: 0 }}>{tr('auto.home.alreadyRecoveryDay', undefined, 'Сегодня уже лёгкий восстановительный день.')}</p>
           ) : canRecover ? (
             !confirmRecovery ? (
               <button
@@ -526,12 +534,12 @@ export function HomePage({ go }: { go: (to: string) => void }) {
                 className="btn btn-outline btn-block btn-sm"
                 onClick={() => setConfirmRecovery(true)}
               >
-                Устал? Восстановительный день
+                {tr('auto.home.tiredRecoveryBtn', undefined, 'Устал? Восстановительный день')}
               </button>
             ) : (
               <div>
                 <p className="muted small" style={{ margin: 0, lineHeight: 1.4 }}>
-                  Цель станет легче — около 45% обычной, серия не прервётся. Доступно до 2 раз в неделю.
+                  {tr('auto.home.recoveryExplain', undefined, 'Цель станет легче — около 45% обычной, серия не прервётся. Доступно до 2 раз в неделю.')}
                 </p>
                 <div className="row mt8">
                   <button
@@ -544,7 +552,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
                       if (ok) setConfirmRecovery(false);
                     })}
                   >
-                    {busy === 'recovery' ? 'Меняем…' : 'Да, лёгкий день'}
+                    {busy === 'recovery' ? tr('auto.home.changingRecovery', undefined, 'Меняем…') : tr('auto.home.yesLightDay', undefined, 'Да, лёгкий день')}
                   </button>
                   <button
                     type="button"
@@ -553,13 +561,13 @@ export function HomePage({ go }: { go: (to: string) => void }) {
                     disabled={busy === 'recovery'}
                     onClick={() => setConfirmRecovery(false)}
                   >
-                    Оставить как есть
+                    {tr('auto.home.keepAsIs', undefined, 'Оставить как есть')}
                   </button>
                 </div>
               </div>
             )
           ) : (
-            <p className="muted small" style={{ margin: 0 }}>Восстановление доступно до закрытия цели дня.</p>
+            <p className="muted small" style={{ margin: 0 }}>{tr('auto.home.recoveryUnavailable', undefined, 'Восстановление доступно до закрытия цели дня.')}</p>
           )}
         </div>
       </details>

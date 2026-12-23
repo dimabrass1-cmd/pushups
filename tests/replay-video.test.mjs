@@ -35,7 +35,9 @@ test('replay real test video: squats count all 3 deep squats despite previous mi
   assert.equal(r.reps, 3, `squat expected 3, got ${r.reps} at ${r.times}`);
 });
 
-test('replay real test video: partial abs crunches and sit-up return are counted', () => {
+test('replay real test video: counts the 2 real crunches, rejects sitting-up transition and tiny twitch', () => {
+  // Manual angle trace: real crunch peaks at ~52.4s and ~54.3s; 10.8 deg twitch at 49.1s is too weak,
+  // and the rise to 82 deg at 56.8s followed by lying back down at 58.4s is sitting up, not a crunch.
   const r = runFile('replay_situp.json', 'situp');
-  assert.equal(r.reps, 3, `situp expected 3, got ${r.reps} at ${r.times}`);
+  assert.equal(r.reps, 2, `situp expected 2 real crunches, got ${r.reps} at ${r.times}`);
 });

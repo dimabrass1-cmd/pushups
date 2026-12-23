@@ -30,11 +30,13 @@ export const DEFAULT_CFG = {
     dropoutResetMs: 900,
   },
   situp: {
-    readyMaxTorsoFloor: 20, // lying posture baseline must be below this to arm (sitting is 45-85)
-    upEnterLift: 9.5,       // trunk elevation gain above adaptive lying baseline to enter 'lifted'
-    downExitLift: 4.5,      // return close to lying baseline to finish crunch (not forced to 0)
-    minPeakLift: 10,        // minimum peak lift above baseline to credit rep (tiny 9-deg twitches rejected)
-    minLiftSpanMs: 160,     // time spent above downExitLift
+    readyMaxTorsoFloor: 22, // lying posture baseline must be below this to arm (sitting is 45-85)
+    upEnterLift: 13,        // trunk elevation gain above local lying floor to enter 'lifted'
+    exitRatio: 0.42,        // return below this fraction of peak lift to close the crunch
+    minExitLift: 5,         // floor for exit hysteresis (deg above local lying baseline)
+    minPeakLift: 14,        // minimum peak lift above local baseline to credit rep (weak ~10-deg twitches rejected)
+    minLiftAboveMs: 160,    // accumulated time above exit band during the curl
+    maxCrunchElev: 68,      // absolute torso elevation above this = sitting upright (not a crunch rep)
     minRepIntervalMs: 540,
     pauseResetMs: 10000,
     dropoutResetMs: 900,
@@ -123,6 +125,10 @@ export class RepEngine {
     this.minSeenAngle = 180;
     this.maxDropSeen = 0;
     this.maxLiftSeen = 0;
+    this.liftAboveMs = 0;
+    this.cycleSawSitting = false;
+    this.cycleBase = null;
+    this.elevHist = [];
     this.minHipAngleSeen = 180;
     this.downStartTs = 0;
     this.liftStartTs = 0;
@@ -561,6 +567,8 @@ export class RepEngine {
     this.side = (lm[11].visibility || 0) >= (lm[12].visibility || 0) ? 1 : 0;
     const torsoElev = this._smooth('sitTorsoElev', rawElev, 0.55);
     out.angle = torsoElev;
+    this.elevHist = (this.elevHist || []).filter((e) => nowMs - e.t <= 700);
+    this.elevHist.push({ t: nowMs, v: torsoElev });
 
     const hFlex = meanFinite([
       vis(lm[11], 0.38) && vis(lm[23], 0.38) && vis(lm[25], 0.38) ? angle3(w[11], w[23], w[25]) : NaN,
@@ -592,48 +600,61 @@ export class RepEngine {
     }
 
     if (this.lastRepTs && nowMs - this.lastRepTs > cfg.pauseResetMs && this.curSet > 0) this.curSet = 0;
-    if (this.baseFloor === null) this.baseFloor = torsoElev;
-    // Symmetric time-based baseline adaptation (tau ~850 ms): tracks resting floor drift without chasing crunch peaks
-    if (this.phase === 'lying') {
-      const bAlpha = 1 - Math.exp(-Math.max(1, dtMs) / 850);
-      this.baseFloor = this.baseFloor * (1 - bAlpha) + torsoElev * bAlpha;
-    }
+    // Local floor reference: 25th percentile of recent torso elevations (robust to single-frame noise, tracks local rest level).
+    const recentV = this.elevHist.map((e) => e.v).sort((a, b) => a - b);
+    const localFloor = recentV.length ? recentV[Math.floor(recentV.length * 0.25)] : torsoElev;
+    this.baseFloor = localFloor;
 
-    const lift = torsoElev - this.baseFloor;
-    this.depthPct = Math.round(Math.max(0, Math.min(100, (lift / Math.max(12, cfg.minPeakLift + 4)) * 100)));
+    const activeBase = this.phase === 'lifted' && this.cycleBase !== null ? this.cycleBase : localFloor;
+    const lift = torsoElev - activeBase;
+    const depthScale = Math.max(14, cfg.minPeakLift + 6);
+    this.depthPct = Math.round(Math.max(0, Math.min(100, (lift / depthScale) * 100)));
     out.depthPct = this.depthPct;
 
+    // Rising check over ~220 ms window so descending from sitting upright never arms a rep
+    const pastSample = [...this.elevHist].reverse().find((e) => nowMs - e.t >= 180);
+    const riseDelta = pastSample ? torsoElev - pastSample.v : 0;
+
     if (this.phase === 'lying') {
-      if (lift >= cfg.upEnterLift) {
+      this.liftAboveMs = 0;
+      if (torsoElev > cfg.maxCrunchElev) {
+        this.hintKey = 'lie_back_down';
+      } else if (lift >= cfg.upEnterLift && riseDelta >= 1.5) {
         this.phase = 'lifted';
+        this.cycleBase = localFloor;
         this.maxLiftSeen = lift;
+        this.cycleSawSitting = false;
+        this.liftAboveMs = dtMs;
         this.liftStartTs = nowMs;
-        this.liftAboveStartTs = nowMs;
-        this.liftAboveLastTs = nowMs;
         this.hintKey = 'lower_back_down';
       } else {
-        this.hintKey = lift > cfg.downExitLift + 1 ? 'situp_partial_hint' : 'situp_lift';
+        this.hintKey = lift > cfg.minPeakLift * 0.5 ? 'situp_partial_hint' : 'situp_lift';
       }
     } else {
-      this.maxLiftSeen = Math.max(this.maxLiftSeen, lift);
-      if (lift >= cfg.downExitLift) {
-        if (!this.liftAboveStartTs) this.liftAboveStartTs = nowMs;
-        this.liftAboveLastTs = nowMs;
+      const base = this.cycleBase !== null ? this.cycleBase : activeBase;
+      const curLift = torsoElev - base;
+      if (torsoElev > cfg.maxCrunchElev) {
+        this.cycleSawSitting = true;
+      } else if (curLift > this.maxLiftSeen) {
+        this.maxLiftSeen = curLift;
       }
-      if (lift <= cfg.downExitLift) {
+      const exitLift = Math.max(cfg.minExitLift, this.maxLiftSeen * cfg.exitRatio);
+      if (curLift >= Math.max(3, exitLift * 0.7)) this.liftAboveMs += dtMs;
+      if (curLift <= exitLift) {
         const peakOk = this.maxLiftSeen >= cfg.minPeakLift;
-        const spanMs = this.liftAboveLastTs - this.liftAboveStartTs;
-        const durOk = spanMs >= cfg.minLiftSpanMs;
-        if (peakOk && durOk) {
+        const durOk = this.liftAboveMs >= cfg.minLiftAboveMs;
+        const postureOk = !this.cycleSawSitting;
+        if (peakOk && durOk && postureOk) {
           this._emit({}, nowMs, out, cfg);
           this.hintKey = out.repEvent ? 'counted' : 'too_fast';
         } else {
-          this.hintKey = !peakOk ? 'situp_higher' : 'situp_hold_top';
+          this.hintKey = !peakOk ? 'situp_higher' : (durOk ? 'lie_back_down' : 'situp_hold_top');
         }
         this.phase = 'lying';
         this.maxLiftSeen = 0;
-        this.liftAboveStartTs = 0;
-        this.liftAboveLastTs = 0;
+        this.liftAboveMs = 0;
+        this.cycleSawSitting = false;
+        this.cycleBase = null;
         this.depthPct = 0;
       } else {
         this.hintKey = 'lower_back_down';

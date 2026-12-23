@@ -3,7 +3,7 @@ import type { PoseLandmarker } from '@mediapipe/tasks-vision';
 import { Peer } from 'peerjs';
 import type { DataConnection } from 'peerjs';
 import { RepEngine } from '../pose/engine.mjs';
-import { HINT_TEXTS, EXERCISE_NAMES, eloTier } from '../game/config.mjs';
+import { HINT_TEXTS, eloTier } from '../game/config.mjs';
 import { Mascot } from '../game/mascot';
 import { useStore } from '../lib/store';
 import { haptic, shareUrl, copyText, tgUserName } from '../lib/telegram';
@@ -11,6 +11,8 @@ import type { ChallengeInfo, Quest, WorkoutResult } from '../lib/types';
 import { getSharedLandmarker, preloadPoseModel } from '../lib/posePreload';
 import { enqueuePendingWorkout, flushPendingWorkouts, getPendingWorkouts, removePendingWorkout, subscribePendingWorkouts } from '../lib/pendingWorkouts';
 import { CameraGuide } from './CameraGuide';
+import { useI18n, SPEECH_LANG } from '../lib/i18n';
+import type { LangCode } from '../lib/i18n';
 
 type ExerciseKey = 'push' | 'squat' | 'situp';
 type Mode = 'free' | 'daily' | 'duel' | 'ranked' | 'challenge';
@@ -79,10 +81,6 @@ const INITIAL_HUD: HudState = {
   phase: 'up', ready: false, formOk: true, formIssue: null, hintKey: 'start_cam',
 };
 
-const SHORT_EX: Record<ExerciseKey, string> = {
-  push: 'Отжимания', squat: 'Приседания', situp: 'Пресс',
-};
-
 const BONES: Array<[number, number]> = [
   [11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24],
   [23, 25], [25, 27], [24, 26], [26, 28], [15, 17], [17, 19], [15, 21], [16, 18],
@@ -123,19 +121,19 @@ function getMyElo(profile: ReturnType<typeof useStore>['profile'], ex: ExerciseK
   return profile.eloPush ?? profile.elo ?? 1000;
 }
 
-function camErrorRu(err: unknown): string {
+function camErrorText(err: unknown, trFn: (key: string, params?: Record<string, string | number>, defaultValue?: string) => string): string {
   if (typeof window !== 'undefined' && !window.isSecureContext && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
-    return 'Камера работает только по HTTPS. Открой Pushup Battle по защищённой ссылке и попробуй снова.';
+    return trFn('auto.train.errHttps', undefined, 'Камера работает только по HTTPS. Открой Pushup Battle по защищённой ссылке и попробуй снова.');
   }
   const name = (err as { name?: string } | null)?.name || '';
   if (name === 'NotAllowedError' || name === 'SecurityError') {
-    return 'Доступ к камере запрещён. Разреши камеру в настройках Telegram / браузера и попробуй ещё раз';
+    return trFn('auto.train.errNotAllowed', undefined, 'Доступ к камере запрещён. Разреши камеру в настройках Telegram / браузера и попробуй ещё раз');
   }
-  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return 'Камера не найдена на устройстве';
-  if (name === 'camera_timeout') return 'Камера долго не отвечает. Закрой другие приложения с камерой, разреши доступ и нажми «Попробовать снова»';
-  if (name === 'NotReadableError' || name === 'TrackStartError') return 'Камера занята другим приложением — закрой их и повтори';
-  if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') return 'Не удалось подобрать параметры камеры. Попробуй ещё раз.';
-  return 'Не получилось включить камеру. Проверь разрешение доступа и попробуй ещё раз';
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return trFn('auto.train.errNotFound', undefined, 'Камера не найдена на устройстве');
+  if (name === 'camera_timeout') return trFn('auto.train.errTimeout', undefined, 'Камера долго не отвечает. Закрой другие приложения с камерой, разреши доступ и нажми «Попробовать снова»');
+  if (name === 'NotReadableError' || name === 'TrackStartError') return trFn('auto.train.errBusy', undefined, 'Камера занята другим приложением — закрой их и повтори');
+  if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') return trFn('auto.train.errConstraints', undefined, 'Не удалось подобрать параметры камеры. Попробуй ещё раз.');
+  return trFn('auto.train.errGeneric', undefined, 'Не получилось включить камеру. Проверь разрешение доступа и попробуй ещё раз');
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -243,6 +241,11 @@ function StatTile({ label, value, accent }: { label: string; value: string; acce
 }
 
 export function TrainPage({ search, go }: { search: Record<string, string>; go: (to: string) => void }) {
+  const { t: tr, lang } = useI18n();
+  const langRef = useRef<LangCode>(lang);
+  langRef.current = lang;
+  const trRef = useRef(tr);
+  trRef.current = tr;
   const {
     profile, quests, challenges, getChallenge, recordWorkout, reportDuel, createChallenge, claimQuest, calibrate, mascotSay, track, pushToast,
   } = useStore();
@@ -258,6 +261,11 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     return 'daily';
   });
   const [ex, setEx] = useState<ExerciseKey>(() => (isExercise(search.ex) ? search.ex : 'push'));
+  const exNameOf = (key: string, full = false): string => {
+    if (key === 'push') return tr('common.exPush');
+    if (key === 'squat') return tr('common.exSquat');
+    return full ? tr('common.exCrunch') : tr('common.exSitup');
+  };
   const exPickedManuallyRef = useRef(isExercise(search.ex));
   const [roomCode, setRoomCode] = useState(() => roomFromUrl || randomRoomCode());
   const [isHost, setIsHost] = useState(() => search.host === '1' || search.host === 'true' || !roomFromUrl);
@@ -310,9 +318,9 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const autoCamTriedRef = useRef(false);
 
   const [connState, setConnState] = useState<'idle' | 'creating' | 'waiting' | 'connecting' | 'connected' | 'closed' | 'error'>('idle');
-  const [statusText, setStatusText] = useState('Свободная тренировка');
+  const [statusText, setStatusText] = useState(() => tr('train.modeFree'));
   const [oppConnected, setOppConnected] = useState(false);
-  const [oppName, setOppName] = useState('Соперник');
+  const [oppName, setOppName] = useState('');
   const [oppElo, setOppElo] = useState<number | null>(null);
   const [oppReps, setOppReps] = useState(0);
   const [oppReady, setOppReady] = useState(false);
@@ -453,7 +461,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       if (!('speechSynthesis' in window)) return;
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
-      u.lang = 'ru-RU';
+      u.lang = SPEECH_LANG[langRef.current] || 'ru-RU';
       u.rate = 1.3;
       u.volume = 0.9;
       window.speechSynthesis.speak(u);
@@ -612,7 +620,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
               for (const m of MILESTONES) {
                 if (curSet >= m && !milestonesRef.current.has(m)) {
                   milestonesRef.current.add(m);
-                  setStatusText(`Уже ${m} подряд!`);
+                  setStatusText(trRef.current('auto.train.milestoneInRow', { n: m }, 'Уже {n} подряд!'));
                 }
               }
               if (duelLike && roundPhaseRef.current === 'active') sendPeer({ t: 'n', n: engReps });
@@ -696,7 +704,9 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       setCamStatus('off');
       try { console.warn('Camera start failed:', (err as any)?.name, (err as any)?.message, { modelDone }); (window as any).__pbCamLastErr = { name: (err as any)?.name, message: (err as any)?.message, modelDone, ts: Date.now() }; } catch {}
       const modelErr = !modelDone && !(err && (err as { name?: string }).name?.includes('Error') && ['NotAllowedError', 'SecurityError', 'NotFoundError', 'NotReadableError', 'OverconstrainedError'].includes((err as { name: string }).name));
-      setCamError(modelErr ? 'Не удалось загрузить модель зрения Огурчика. Проверь интернет и нажми «Попробовать снова»' : camErrorRu(err));
+      setCamError(modelErr
+        ? trRef.current('auto.train.modelLoadError', undefined, 'Не удалось загрузить модель зрения Огурчика. Проверь интернет и нажми «Попробовать снова»')
+        : camErrorText(err, trRef.current));
       return false;
     }
   }, [ensureLandmarker, ex, startLoop, track, unlockAudio]);
@@ -824,7 +834,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const selectExercise = (nextEx: ExerciseKey) => {
     if (nextEx === ex || roundPhase === 'countdown' || roundPhase === 'active' || searching) return;
     if (mode === 'challenge' && challenge) {
-      pushToast(`В этом вызове упражнение: ${(EXERCISE_NAMES as Record<string, string>)[challenge.exercise] || challenge.exercise}`, 'info');
+      pushToast(tr('auto.train.challengeFixedEx', { ex: exNameOf(challenge.exercise, true) }, 'В этом вызове упражнение: {ex}'), 'info');
       return;
     }
     exPickedManuallyRef.current = true;
@@ -848,7 +858,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       clearSearchClock();
       destroyConnAndPeer();
       setOppConnected(false);
-      setOppName('Соперник');
+      setOppName('');
     }
     resetLocalCounter();
     setDuelResult(null);
@@ -888,7 +898,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       try { peerRef.current.destroy(); } catch { /* ignore */ }
       peerRef.current = null;
     }
-    setStatusText('Поиск соперника остановлен');
+    setStatusText(trRef.current('auto.train.searchStopped', undefined, 'Поиск соперника остановлен'));
   }, [clearSearchClock, destroyConnAndPeer]);
 
   const spawnFoundBanner = useCallback(() => {
@@ -896,7 +906,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     searchingRef.current = false;
     clearSearchClock();
     setConnState('connected');
-    setStatusText('Соперник найден! Приготовься к раунду');
+    setStatusText(trRef.current('auto.train.oppFoundReady', undefined, 'Соперник найден! Приготовься к раунду'));
   }, [clearSearchClock]);
 
   // PeerJS connection wiring shared by room duels and ranked matchmaking
@@ -913,7 +923,9 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setMyReady(false);
     setDuelResult(null);
     setConnState(conn.open ? 'connected' : 'connecting');
-    setStatusText(conn.open ? 'Соперник на связи!' : 'Устанавливаем соединение с соперником…');
+    setStatusText(conn.open
+      ? trRef.current('auto.train.oppOnline', undefined, 'Соперник на связи!')
+      : trRef.current('auto.train.connectingOpp', undefined, 'Устанавливаем соединение с соперником…'));
 
     let opened = false;
     let closeHandled = false;
@@ -923,13 +935,13 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       const rk = roomKeyRef.current || sanitizeRoomKey(conn.peer || roomCode);
       roomKeyRef.current = rk;
       setConnState('connected');
-      setStatusText('Соперник на связи!');
+      setStatusText(trRef.current('auto.train.oppOnline', undefined, 'Соперник на связи!'));
       setOppConnected(true);
       if (modeRef.current === 'ranked') spawnFoundBanner();
       oppPidRef.current = null;
       sendPeer({
         t: 'hi',
-        name: profileRef.current?.displayName || tgUserName() || 'Спортсмен',
+        name: profileRef.current?.displayName || tgUserName() || trRef.current('auto.train.athleteDefault', undefined, 'Спортсмен'),
         r: myEloRef.current,
         pid: profileRef.current?.id || null,
         room: rk,
@@ -948,7 +960,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             if (cameraOnRef.current) {
               itRef.current();
             } else {
-              setStatusText('Включи камеру и нажми «Начать раунд», чтобы начать бой');
+              setStatusText(trRef.current('auto.train.enableCamAndPressStart', undefined, 'Включи камеру и нажми «Начать раунд», чтобы начать бой'));
             }
           }, 1500);
         }
@@ -963,7 +975,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       connRef.current = null;
       setOppConnected(false);
       setConnState('closed');
-      setStatusText('Соперник отключился');
+      setStatusText(trRef.current('auto.train.oppDisconnected', undefined, 'Соперник отключился'));
       if (roundPhaseRef.current === 'countdown' || roundPhaseRef.current === 'active') {
         finalizeRoundRef.current({ reason: 'disconnect' });
       }
@@ -971,7 +983,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     });
     conn.on('error', () => {
       if (connRef.current !== conn || unmountedRef.current) return;
-      setStatusText('Ошибка связи с соперником — проверь интернет');
+      setStatusText(trRef.current('auto.train.connErrorOpp', undefined, 'Ошибка связи с соперником — проверь интернет'));
     });
     if (conn.open) onOpen();
   }, [roomCode, sendPeer, spawnFoundBanner]);
@@ -992,9 +1004,11 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setIsHostInRound(isHost);
     setOppConnected(false);
     setOppReps(0);
-    setOppName('Соперник');
+    setOppName('');
     setConnState('creating');
-    setStatusText(isHost ? `Создаём комнату ${code}…` : `Подключаемся к комнате ${code}…`);
+    setStatusText(isHost
+      ? trRef.current('auto.train.creatingRoom', { code }, 'Создаём комнату {code}…')
+      : trRef.current('auto.train.joiningRoom', { code }, 'Подключаемся к комнате {code}…'));
 
     const p = isHost ? new Peer(hostPeerId) : new Peer();
     peerRef.current = p;
@@ -1003,13 +1017,13 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       if (disposed || p.destroyed || connRef.current?.open) return;
       if (pending) return;
       setConnState('connecting');
-      setStatusText(`Подключаемся к комнате ${code}…`);
+      setStatusText(trRef.current('auto.train.joiningRoom', { code }, 'Подключаемся к комнате {code}…'));
       let conn: DataConnection;
       try {
         conn = p.connect(hostPeerId, { reliable: true });
       } catch {
         setConnState('waiting');
-        setStatusText('Ждём соперника…');
+        setStatusText(trRef.current('auto.train.waitingOpp', undefined, 'Ждём соперника…'));
         return;
       }
       pending = conn;
@@ -1025,7 +1039,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     const scheduleGuestRetry = () => {
       if (disposed || retryTimer || connRef.current?.open) return;
       setConnState('waiting');
-      setStatusText('Ждём соперника…');
+      setStatusText(trRef.current('auto.train.waitingOpp', undefined, 'Ждём соперника…'));
       retryTimer = setTimeout(() => {
         retryTimer = null;
         connectGuest();
@@ -1038,7 +1052,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       if (disposed) return;
       if (isHost) {
         setConnState('waiting');
-        setStatusText(`Комната ${code} готова. Ждём соперника…`);
+        setStatusText(trRef.current('auto.train.roomReadyWait', { code }, 'Комната {code} готова. Ждём соперника…'));
       } else {
         connectGuest();
       }
@@ -1057,12 +1071,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       if (type === 'peer-unavailable' && !isHost) { scheduleGuestRetry(); return; }
       if (type === 'unavailable-id') {
         setConnState('error');
-        setStatusText('Код комнаты уже занят. Нажми «Переподключиться» или выбери новый код.');
+        setStatusText(trRef.current('auto.train.roomCodeTaken', undefined, 'Код комнаты уже занят. Нажми «Переподключиться» или выбери новый код.'));
         return;
       }
       if (type === 'network' || type === 'server-error' || type === 'socket-error') {
         setConnState('error');
-        setStatusText('Сервер дуэлей недоступен — проверь интернет и переподключись');
+        setStatusText(trRef.current('auto.train.duelServerDown', undefined, 'Сервер дуэлей недоступен — проверь интернет и переподключись'));
       }
     });
 
@@ -1099,7 +1113,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         setCountdownNum(null);
         setRoundPhaseBoth('active');
         playTone(660, 1320, 0.25, 0.2);
-        speak('Старт!');
+        speak(tr('auto.train.speechStart', undefined, 'Старт!'));
         return;
       }
       const sec = Math.max(1, Math.ceil(rem / 1000));
@@ -1117,7 +1131,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         setRoundPhaseBoth('finished');
         setTimeLeft(0);
         playTone(520, 880, 0.3, 0.18);
-        speak('Финиш!');
+        speak(tr('auto.train.speechFinish', undefined, 'Финиш!'));
         if (oppFinishedRef.current || !connRef.current?.open) {
           finalizeRoundRef.current({ reason: 'time' });
         } else {
@@ -1147,16 +1161,16 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     const duelLike = modeRef.current === 'duel' || modeRef.current === 'ranked';
     const connOpen = Boolean(connRef.current?.open);
     if (duelLike && !connOpen) {
-      setStatusText('Подключись к сопернику, чтобы начать дуэль');
+      setStatusText(trRef.current('auto.train.connectToDuelFirst', undefined, 'Подключись к сопернику, чтобы начать дуэль'));
       return;
     }
     if (!cameraOnRef.current && !fromRemote) {
-      setStatusText('Сначала включи камеру — Огурчик должен видеть тело');
-      pushToast('Включи камеру перед стартом раунда', 'warn');
+      setStatusText(trRef.current('auto.train.enableCamForBody', undefined, 'Сначала включи камеру — Огурчик должен видеть тело'));
+      pushToast(trRef.current('auto.train.enableCamBeforeRound', undefined, 'Включи камеру перед стартом раунда'), 'warn');
       return;
     }
     if (!cameraOnRef.current && fromRemote) {
-      pushToast('Раунд стартует! Быстрее включи камеру', 'warn');
+      pushToast(trRef.current('auto.train.roundStartsEnableCam', undefined, 'Раунд стартует! Быстрее включи камеру'), 'warn');
     }
     unlockAudio();
     clearRoundTimers();
@@ -1217,14 +1231,22 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     if (opts?.forcedOutcome) outcome = opts.forcedOutcome;
     else outcome = myScore > oppScore ? 'win' : myScore < oppScore ? 'lose' : 'draw';
 
-    let title = outcome === 'win' ? 'Победа! 💪' : outcome === 'lose' ? 'Поражение' : 'Ничья!';
-    let subtitle = `${myScore} : ${oppScore} за 60 секунд`;
+    let title = outcome === 'win'
+      ? tr('auto.train.winTitleEmoji', undefined, 'Победа! 💪')
+      : outcome === 'lose'
+        ? tr('common.lose')
+        : tr('auto.train.drawTitleBang', undefined, 'Ничья!');
+    let subtitle = tr('auto.train.duelScore60s', { a: myScore, b: oppScore }, '{a} : {b} за 60 секунд');
     if (opts?.reason === 'surrender_me') {
-      outcome = 'lose'; title = 'Ты сдался'; subtitle = 'В следующий раз держи темп до конца — Огурчик верит в тебя!';
+      outcome = 'lose';
+      title = tr('auto.train.surrenderMeTitle', undefined, 'Ты сдался');
+      subtitle = tr('auto.train.surrenderMeSub', undefined, 'В следующий раз держи темп до конца — Огурчик верит в тебя!');
     } else if (opts?.reason === 'surrender_opp') {
-      outcome = 'win'; title = 'Победа! Соперник сдался'; subtitle = `${myScore} : ${oppScore} — отличный бой!`;
+      outcome = 'win';
+      title = tr('auto.train.surrenderOppTitle', undefined, 'Победа! Соперник сдался');
+      subtitle = tr('auto.train.duelGoodFight', { a: myScore, b: oppScore }, '{a} : {b} — отличный бой!');
     } else if (opts?.reason === 'disconnect') {
-      subtitle = `Соперник отключился. Счёт на момент обрыва: ${myScore} : ${oppScore}`;
+      subtitle = tr('auto.train.disconnectScore', { a: myScore, b: oppScore }, 'Соперник отключился. Счёт на момент обрыва: {a} : {b}');
     }
 
     const exNow = exRef.current;
@@ -1235,7 +1257,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     const durationSec = Math.max(Math.round(activeSec), Math.ceil(myScore * 0.45), 3);
 
     setDuelResult({
-      outcome, title, subtitle: opts?.reason === 'disconnect' ? subtitle : `${subtitle} · техника ${quality}%`,
+      outcome, title, subtitle: opts?.reason === 'disconnect' ? subtitle : tr('auto.train.techPctSuffix', { sub: subtitle, q: quality }, '{sub} · техника {q}%'),
       myScore, oppScore, confirmed: false, eloPending: true, eloFailed: false,
     });
     if (outcome === 'win') { mascotSay('win'); haptic('success'); } else if (outcome === 'lose') { mascotSay('lose'); }
@@ -1311,12 +1333,14 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     const e = raw as Record<string, any>;
     switch (e.t) {
       case 'hi': {
-        setOppName(String(e.name || 'Соперник').slice(0, 24));
+        setOppName(String(e.name || '').slice(0, 24));
         if (Number.isFinite(e.r)) setOppElo(Math.max(0, Math.min(4000, e.r | 0)));
         oppPidRef.current = typeof e.pid === 'string' && e.pid ? e.pid : null;
         if (typeof e.room === 'string' && e.room.trim()) roomKeyRef.current = sanitizeRoomKey(e.room);
         if (roundPhaseRef.current === 'idle' && modeRef.current === 'duel' && isHostRoundRef.current) {
-          setStatusText(oppReady ? 'Соперник готов — можно стартовать!' : 'Соперник на связи! Нажми «Старт раунда»');
+          setStatusText(oppReady
+            ? tr('auto.train.oppReadyToStart', undefined, 'Соперник готов — можно стартовать!')
+            : tr('auto.train.oppOnlinePressStart', undefined, 'Соперник на связи! Нажми «Старт раунда»'));
         }
         break;
       }
@@ -1417,7 +1441,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const startSearch = useCallback(async () => {
     if (searchingRef.current || unmountedRef.current) return;
     if (!cameraOnRef.current) {
-      setStatusText('Сначала включи камеру — в рейтинг играют только с подсчётом');
+      setStatusText(trRef.current('auto.train.enableCamForRanked', undefined, 'Сначала включи камеру — в рейтинг играют только с подсчётом'));
       return;
     }
     unlockAudio();
@@ -1427,7 +1451,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setRoundPhaseBoth('idle');
     setDuelResult(null);
     setOppConnected(false);
-    setOppName('Соперник');
+    setOppName('');
     setOppElo(null);
     setOppReps(0);
     oppRepsRef.current = 0;
@@ -1448,7 +1472,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     clearSearchClock();
     const startedMs = Date.now();
     searchClockRef.current = setInterval(() => setSearchElapsed(Math.floor((Date.now() - startedMs) / 1000)), 500);
-    setStatusText('Ищем соперника твоего уровня…');
+    setStatusText(trRef.current('auto.train.searchingLevel', undefined, 'Ищем соперника твоего уровня…'));
 
     const cancelled = () => searchCancelRef.current || unmountedRef.current || modeRef.current !== 'ranked';
     const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
@@ -1508,7 +1532,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       for (const b of offsets) {
         if (cancelled() || connRef.current?.open) break;
         const id = NS + b;
-        setStatusText(`Ищем соперника твоего уровня… проверяю лигу около ${myElo} ELO`);
+        setStatusText(trRef.current('auto.train.searchLeagueElo', { elo: myElo }, 'Ищем соперника твоего уровня… проверяю лигу около {elo} ELO'));
         const conn = await probe(p, id);
         if (conn) {
           found = true;
@@ -1556,7 +1580,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       };
       hp.on('connection', onIncoming);
       setConnState('waiting');
-      setStatusText('Очередь активна — ждём соперника рядом с твоим ELO…');
+      setStatusText(trRef.current('auto.train.queueActiveNearElo', undefined, 'Очередь активна — ждём соперника рядом с твоим ELO…'));
       const waitUntil = Date.now() + 5000 + Math.random() * 3000;
       while (!incoming && !cancelled() && Date.now() < waitUntil) await sleep(200);
       try { (hp as any).removeListener('connection', onIncoming); } catch { /* ignore */ }
@@ -1737,11 +1761,27 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const myElo = getMyElo(profile, ex);
   const tier = typeof eloTier === 'function' ? eloTier(myElo) : null;
   const titleByMode: Record<Mode, string> = {
-    free: 'Свободная тренировка', daily: 'Цель дня', duel: 'Дуэль на 60 секунд', ranked: 'Рейтинговый бой', challenge: 'Вызов друга',
+    free: tr('train.modeFree'),
+    daily: tr('train.modeDaily'),
+    duel: tr('auto.train.modeDuel60', undefined, 'Дуэль на 60 секунд'),
+    ranked: tr('auto.train.modeRankedFight', undefined, 'Рейтинговый бой'),
+    challenge: tr('auto.train.modeFriendChallenge', undefined, 'Вызов друга'),
   };
+  const tierName = myElo >= 1900
+    ? tr('auto.tier.legend', undefined, 'Легенда')
+    : myElo >= 1600
+      ? tr('auto.tier.diamond', undefined, 'Алмаз')
+      : myElo >= 1400
+        ? tr('auto.tier.platinum', undefined, 'Платина')
+        : myElo >= 1200
+          ? tr('auto.tier.gold', undefined, 'Золото')
+          : myElo >= 1000
+            ? tr('auto.tier.silver', undefined, 'Серебро')
+            : tr('auto.tier.bronze', undefined, 'Бронза');
+  const oppDisplayName = oppName || tr('auto.train.opponentFallback', undefined, 'Соперник');
   const duelLike = mode === 'duel' || mode === 'ranked';
   const roundBusy = roundPhase === 'countdown' || roundPhase === 'active';
-  const myName = profile?.displayName || tgUserName() || 'Я';
+  const myName = profile?.displayName || tgUserName() || tr('train.youLabel');
   const ropePct = hud.reps + oppReps > 0 ? Math.max(4, Math.min(96, (hud.reps / (hud.reps + oppReps)) * 100)) : 50;
   const mainQuest: Quest | undefined = quests.find((q) => q.code === 'main');
   const goalLeft = goalTarget > 0 ? Math.max(0, goalTarget - hud.reps) : 0;
@@ -1766,18 +1806,19 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   };
 
   const hintText = useMemo(() => {
+    const knownHint = Boolean((HINT_TEXTS as Record<string, string>)[hud.hintKey]);
     if (duelLike && roundPhase === 'idle') {
-      return hud.formIssue ? ((HINT_TEXTS as Record<string, string>)[hud.hintKey] || 'Проверь положение тела') : 'Включи камеру, заняй позицию и жми «Старт раунда»';
+      if (!hud.formIssue) return tr('hints.duelIdle');
+      return knownHint ? tr('hints.' + hud.hintKey, undefined, tr('hints.checkBody')) : tr('hints.checkBody');
     }
-    const fromMap = (HINT_TEXTS as Record<string, string>)[hud.hintKey];
-    if (fromMap) return fromMap;
-    if (!hud.ready) return 'Займи позицию перед камерой — Огурчик сам подстроится';
-    return hud.phase === 'down' ? 'Опускайся под контролем и выжимай вверх' : 'Держи ровную технику, Огурчик считает!';
-  }, [hud.hintKey, hud.formIssue, hud.ready, hud.phase, duelLike, roundPhase]);
+    if (knownHint) return tr('hints.' + hud.hintKey);
+    if (!hud.ready) return tr('hints.getReady');
+    return hud.phase === 'down' ? tr('hints.moveAndPush') : tr('hints.keepForm');
+  }, [hud.hintKey, hud.formIssue, hud.ready, hud.phase, duelLike, roundPhase, tr]);
 
   const phaseLabel = ex === 'situp'
-    ? (hud.phase === 'lifted' ? 'СЖАТИЕ' : 'ИСХОДНАЯ')
-    : (hud.phase === 'down' ? 'ВНИЗ' : 'ВВЕРХ');
+    ? (hud.phase === 'lifted' ? tr('train.phaseSqueeze') : tr('train.phaseRest'))
+    : (hud.phase === 'down' ? tr('train.phaseDown') : tr('train.phaseUp'));
   const hintGood = hud.hintKey === 'counted' || hud.hintKey === 'ready';
   const hintBannerStyle: React.CSSProperties = hintGood
     ? { background: 'rgba(22, 163, 74, .88)', borderColor: 'rgba(74, 222, 128, .85)', color: '#f0fdf4' }
@@ -1790,18 +1831,18 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const inviteLink = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=room_${roomCode}`;
 
   const finalMascot = useMemo(() => {
-    if (!summary) return { mood: 'hype' as const, line: 'Погнали считать!' };
-    if (summary.reps === 0) return { mood: 'sad' as const, line: 'Ноль — тоже начало. Давай ещё разок!' };
+    if (!summary) return { mood: 'hype' as const, line: tr('auto.train.mGo', undefined, 'Погнали считать!') };
+    if (summary.reps === 0) return { mood: 'sad' as const, line: tr('train.mZero') };
     if (mode === 'challenge') {
-      if (summary.reps > targetReps) return { mood: 'hype' as const, line: `${summary.reps} против ${targetReps} — вызов твой! 💪` };
-      if (summary.reps === targetReps) return { mood: 'happy' as const, line: `Ровно ${summary.reps}! Ещё одно — и победа!` };
-      return { mood: 'sad' as const, line: `Не хватило ${targetReps - summary.reps} повт. Отдышись!` };
+      if (summary.reps > targetReps) return { mood: 'hype' as const, line: tr('train.mWin', { a: summary.reps, b: targetReps }) };
+      if (summary.reps === targetReps) return { mood: 'happy' as const, line: tr('train.mDraw', { a: summary.reps }) };
+      return { mood: 'sad' as const, line: tr('train.mClose', { n: targetReps - summary.reps }) };
     }
     if (goalDone || (goalTarget > 0 && summary.reps >= goalTarget) || mainQuest?.completed) {
-      return { mood: 'hype' as const, line: 'Цель дня закрыта! Огурчик гордится! 🏆' };
+      return { mood: 'hype' as const, line: tr('train.mGoalDone') };
     }
-    return { mood: 'happy' as const, line: `${summary.reps} честных повторений! Красавчик!` };
-  }, [summary, mode, targetReps, goalDone, goalTarget, mainQuest?.completed]);
+    return { mood: 'happy' as const, line: tr('train.mGood', { n: summary.reps }) };
+  }, [summary, mode, targetReps, goalDone, goalTarget, mainQuest?.completed, tr]);
 
   return (
     <div className="page" style={{ paddingBottom: 28, position: 'relative' }}>
@@ -1812,53 +1853,53 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
       <div className="row between mb12" style={{ alignItems: 'center' }}>
         <div className="row" style={{ gap: 8, minWidth: 0 }}>
-          <button className="btn btn-dark btn-sm" onClick={handleBack}>← Назад</button>
+          <button className="btn btn-dark btn-sm" onClick={handleBack}>{tr('common.back')}</button>
           <div style={{ minWidth: 0 }}>
             <h1 className="h2" style={{ fontSize: 18, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{titleByMode[mode]}</h1>
-            <div className="small muted" style={{ fontSize: 12 }}>{duelLike ? `${EXERCISE_NAMES[ex] || ex} · ${myElo} ELO` : (EXERCISE_NAMES[ex] || ex)}</div>
+            <div className="small muted" style={{ fontSize: 12 }}>{duelLike ? `${exNameOf(ex, true)} · ${myElo} ELO` : exNameOf(ex, true)}</div>
           </div>
         </div>
         <div className="row" style={{ gap: 6 }}>
-          {duelLike && tier ? <span className="chip chip-blue" style={{ color: tier.color }}>{tier.icon} {tier.name}</span> : null}
-          <button className="btn btn-dark btn-sm" style={{ minWidth: 42 }} onClick={toggleSound} title="Звук и голос">{soundOn ? '🔊' : '🔇'}</button>
+          {duelLike && tier ? <span className="chip chip-blue" style={{ color: tier.color }}>{tier.icon} {tierName} · ELO</span> : null}
+          <button className="btn btn-dark btn-sm" style={{ minWidth: 42 }} onClick={toggleSound} title={tr('profile.soundTitle')}>{soundOn ? '🔊' : '🔇'}</button>
         </div>
       </div>
 
       {backConfirm && (
         <div className="card mb12" style={{ padding: 12, borderColor: 'rgba(251,191,36,.6)' }}>
-          <div className="bold small">Идёт раунд! Выйти и остановить таймер?</div>
+          <div className="bold small">{tr('auto.train.surrenderTitle', undefined, 'Идёт раунд! Выйти и остановить таймер?')}</div>
           <div className="row mt8">
-            <button className="btn btn-danger btn-sm" style={{ flex: 1 }} onClick={handleBack}>Выйти</button>
-            <button className="btn btn-secondary btn-sm" style={{ flex: 1 }} onClick={() => setBackConfirm(false)}>Остаться</button>
+            <button className="btn btn-danger btn-sm" style={{ flex: 1 }} onClick={handleBack}>{tr('train.exitBtn')}</button>
+            <button className="btn btn-secondary btn-sm" style={{ flex: 1 }} onClick={() => setBackConfirm(false)}>{tr('train.stayBtn')}</button>
           </div>
         </div>
       )}
 
       {pendingCount > 0 && (
         <div className="card mb8" style={{ padding: '8px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, background: 'rgba(251,191,36,.08)', borderColor: 'rgba(251,191,36,.3)' }}>
-          <span className="small" style={{ color: '#fde68a' }}>На устройстве ждут отправки: {pendingCount} подх.</span>
+          <span className="small" style={{ color: '#fde68a' }}>{tr('train.pendingBanner', { n: pendingCount })}</span>
           <button className="btn btn-dark btn-sm" disabled={sendingPending} onClick={() => void syncPendingNow(true)}>
-            {sendingPending ? 'Отправляем…' : 'Отправить'}
+            {sendingPending ? tr('train.sendingNow') : tr('train.send')}
           </button>
         </div>
       )}
 
       {mode === 'challenge' && (
         <div className="card mb12" style={{ padding: 14 }}>
-          {challengeLoading && <div className="small muted">Загружаю условия вызова…</div>}
+          {challengeLoading && <div className="small muted">{tr('train.challengeLoading')}</div>}
           {challengeFailed && !challengeLoading && (
-            <div className="small" style={{ color: '#fca5a5' }}>Не удалось загрузить вызов. Можно потренироваться, но для серверного зачёта проверь код ссылки.</div>
+            <div className="small" style={{ color: '#fca5a5' }}>{tr('auto.train.challengeLoadFail', undefined, 'Не удалось загрузить вызов. Можно потренироваться, но для серверного зачёта проверь код ссылки.')}</div>
           )}
           {challenge && (
             <>
               <div className="row between">
-                <div className="bold" style={{ fontSize: 15 }}>Цель: побить {challenge.creatorName}</div>
-                <span className="chip chip-gold">{challenge.creatorReps} повт.</span>
+                <div className="bold" style={{ fontSize: 15 }}>{tr('train.challengeBeatName', { name: challenge.creatorName })}</div>
+                <span className="chip chip-gold">{tr('auto.train.repsShortChip', { n: challenge.creatorReps }, '{n} повт.')}</span>
               </div>
-              <div className="small muted mt8">Нужно сделать больше {challenge.creatorReps} повторений за один подход. Упражнение зафиксировано вызовом.</div>
+              <div className="small muted mt8">{tr('train.challengeRule', { n: challenge.creatorReps })} {tr('auto.train.exFixedByChallenge', undefined, 'Упражнение зафиксировано вызовом.')}</div>
               {profile?.id && challenge.creatorId === profile.id && (
                 <div className="mt8" style={{ fontSize: 12, color: '#7dd3fc', background: 'rgba(56,189,248,.1)', padding: '8px 10px', borderRadius: 12 }}>
-                  Это твой собственный вызов — друг увидит сюда свой результат
+                  {tr('train.ownChallenge')}
                 </div>
               )}
             </>
@@ -1876,7 +1917,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
               onClick={() => setExMenuOpen((o) => !o)}
               style={{ cursor: 'pointer', border: '1px solid rgba(255,255,255,.14)', background: '#1c2234', color: '#f1f5f9', padding: '8px 12px', fontSize: 12.5 }}
             >
-              Упражнение: {SHORT_EX[ex]} ▾
+              {tr('train.exMenuBtn', { ex: exNameOf(ex) })} ▾
             </button>
             {exMenuOpen && (
               <div className="card" style={{ position: 'absolute', top: 'calc(100% + 6px)', left: 0, zIndex: 45, width: 252, padding: 10, background: '#1c2234', boxShadow: '0 14px 34px rgba(0,0,0,.5)' }}>
@@ -1889,7 +1930,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                       style={{ padding: '9px 12px', fontSize: 13.5, justifyContent: 'space-between' }}
                       onClick={() => { setExMenuOpen(false); selectExercise(key); }}
                     >
-                      <span>{EXERCISE_NAMES[key]}</span>
+                      <span>{exNameOf(key, true)}</span>
                       {ex === key && <span>✓</span>}
                     </button>
                   ))}
@@ -1901,23 +1942,23 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                     style={{ fontSize: 11.5, padding: '7px 4px' }}
                     className={mode === 'daily' ? 'active' : ''}
                     onClick={() => { setExMenuOpen(false); switchMode('daily'); }}
-                  >Цель дня</button>
+                  >{tr('train.modeDaily')}</button>
                   <button
                     type="button"
                     style={{ fontSize: 11.5, padding: '7px 4px' }}
                     className={mode === 'free' ? 'active' : ''}
                     onClick={() => { setExMenuOpen(false); switchMode('free'); }}
-                  >Свободная тренировка</button>
+                  >{tr('train.modeFree')}</button>
                 </div>
               </div>
             )}
           </div>
           {mode === 'daily' ? (
             <span className={`chip ${mainQuest?.completed ? 'chip-gold' : 'chip-green'}`}>
-              {mainQuest ? `Цель: ${dailyChipProgress} / ${mainQuest.target}` : 'Цель дня'}
+              {mainQuest ? tr('train.goalChip', { cur: dailyChipProgress, target: mainQuest.target }) : tr('train.modeDaily')}
             </span>
           ) : (
-            <span className="chip">Свободно</span>
+            <span className="chip">{tr('train.modeFreeShort')}</span>
           )}
         </div>
       )}
@@ -1926,11 +1967,11 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         <div className="mb8" style={{ fontSize: 12, color: '#94a3b8' }}>
           {mode === 'daily'
             ? (dailyGoalTarget <= 0
-              ? 'Огурчик посчитает повторения для цели дня'
+              ? tr('auto.train.goalAutoCount', undefined, 'Огурчик посчитает повторения для цели дня')
               : dailyGoalLeft > 0 && !mainQuest?.completed
-                ? `До цели дня осталось ${dailyGoalLeft}`
-                : 'Цель дня закрыта! 🏆')
-            : 'Счёт идёт непрерывно до «Завершить подход»'}
+                ? tr('train.toGoalLeft', { n: dailyGoalLeft })
+                : tr('train.goalClosed'))
+            : tr('train.freeNote')}
         </div>
       )}
 
@@ -1941,7 +1982,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             onClick={() => setViewHelpOpen((o) => !o)}
             style={{ background: 'none', border: 0, padding: 0, color: '#7dd3fc', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
           >
-            Не получается распознать? {viewHelpOpen ? '▴' : '▾'}
+            {tr('train.viewTrouble')} {viewHelpOpen ? '▴' : '▾'}
           </button>
         )}
         <button
@@ -1949,14 +1990,14 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           onClick={() => setGuideOpen((o) => !o)}
           style={{ background: 'none', border: 0, padding: 0, color: '#94a3b8', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
         >
-          Как поставить телефон?
+          {tr('train.howToPlace')}
         </button>
       </div>
 
       {ex === 'push' && viewHelpOpen && (
         <div className="card mb8" style={{ padding: '10px 12px' }}>
           <div className="seg" style={{ padding: 3 }}>
-            {([['auto', 'Авто'], ['side', 'Сбоку'], ['front', 'Спереди']] as const).map(([v, label]) => (
+            {([['auto', tr('train.viewAuto')], ['side', tr('train.viewSide')], ['front', tr('train.viewFront')]] as const).map(([v, label]) => (
               <button
                 key={v}
                 type="button"
@@ -1970,10 +2011,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           </div>
           <div className="small muted mt8" style={{ fontSize: 11.5 }}>
             {pushView === 'front'
-              ? 'Телефон перед головой на полу — в кадре только плечи и руки.'
+              ? tr('train.viewHintFront')
               : pushView === 'side'
-                ? 'Телефон сбоку на полу — видны плечи, локти и бёдра, стопы не обязательны.'
-                : 'Огурчик сам определит ракурс. Не помещаешься сбоку — выбери «Спереди».'}
+                ? tr('train.viewHintSide')
+                : tr('train.viewHintAuto')}
           </div>
         </div>
       )}
@@ -1993,24 +2034,24 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
               <span className="bold small">{statusText}</span>
             </div>
             {(mode === 'duel' && !oppConnected) && (
-              <button className="btn btn-dark btn-sm" onClick={restartRoomConnection}>Переподключиться</button>
+              <button className="btn btn-dark btn-sm" onClick={restartRoomConnection}>{tr('train.reconnect')}</button>
             )}
           </div>
 
           {mode === 'duel' && (
             <div className="row between mt8" style={{ flexWrap: 'wrap', gap: 6 }}>
               <div className="row" style={{ gap: 6 }}>
-                <span className="chip chip-blue">Код: {roomCode}</span>
-                <span className="chip">{isHost ? 'Ты создатель' : 'Вход по коду'}</span>
+                <span className="chip chip-blue">{tr('train.roomCodeChip', { code: roomCode })}</span>
+                <span className="chip">{isHost ? tr('train.youCreator') : tr('train.viaCode')}</span>
               </div>
               <div className="row" style={{ gap: 6 }}>
                 <button
                   className="btn btn-outline btn-sm"
                   onClick={async () => { const ok = await copyText(inviteLink); if (ok) { setCopied(true); setTimeout(() => setCopied(false), 2000); } }}
-                >{copied ? 'Скопировано ✓' : 'Копировать инвайт'}</button>
+                >{copied ? tr('common.copied') : tr('train.copyInvite')}</button>
                 <button
                   className="btn btn-dark btn-sm"
-                  onClick={() => shareUrl(inviteLink, `Заходи в дуэль на 60 секунд в Pushup Battle! Код комнаты: ${roomCode}`)}
+                  onClick={() => shareUrl(inviteLink, tr('auto.train.inviteShareRoom', { code: roomCode }, 'Заходи в дуэль на 60 секунд в Pushup Battle! Код комнаты: {code}'))}
                 >Telegram</button>
               </div>
             </div>
@@ -2024,10 +2065,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                 value={roomCode}
                 maxLength={20}
                 onChange={(ev) => setRoomCode(ev.target.value.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20))}
-                placeholder="Код комнаты"
+                placeholder={tr('duel.roomCodePlaceholder')}
               />
-              <button className="btn btn-dark btn-sm" onClick={() => { if (roomCode.length < 3) { pushToast('Код минимум 3 символа', 'warn'); return; } setIsHost(false); setPeerNonce((n) => n + 1); }}>Войти</button>
-              <button className="btn btn-dark btn-sm" onClick={() => { const c = randomRoomCode(); setIsHost(true); setRoomCode(c); }}>Новая</button>
+              <button className="btn btn-dark btn-sm" onClick={() => { if (roomCode.length < 3) { pushToast(tr('auto.train.roomCodeMin3', undefined, 'Код минимум 3 символа'), 'warn'); return; } setIsHost(false); setPeerNonce((n) => n + 1); }}>{tr('train.joinBtn')}</button>
+              <button className="btn btn-dark btn-sm" onClick={() => { const c = randomRoomCode(); setIsHost(true); setRoomCode(c); }}>{tr('train.newRoomBtn')}</button>
             </div>
           )}
 
@@ -2036,9 +2077,9 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
               <div className="row between small bold">
                 <span>{myName} ({myElo}) · <b style={{ fontSize: 20, color: '#4ade80' }}>{hud.reps}</b></span>
                 <span className="chip chip-gold" style={{ fontSize: 14, padding: '4px 10px' }}>
-                  {roundPhase === 'countdown' ? `Старт через ${countdownNum || 5}` : `${timeLeft} с`}
+                  {roundPhase === 'countdown' ? tr('auto.train.startInSec', { n: countdownNum || 5 }, 'Старт через {n}') : `${timeLeft} ${tr('common.sec')}`}
                 </span>
-                <span><b style={{ fontSize: 20, color: '#38bdf8' }}>{oppReps}</b> · {oppName}{oppElo ? ` (${oppElo})` : ''}</span>
+                <span><b style={{ fontSize: 20, color: '#38bdf8' }}>{oppReps}</b> · {oppDisplayName}{oppElo ? ` (${oppElo})` : ''}</span>
               </div>
               <div className="row mt8" style={{ height: 12, background: '#0f172a', borderRadius: 99, overflow: 'hidden', gap: 0 }}>
                 <div style={{ width: `${ropePct}%`, height: '100%', background: 'linear-gradient(90deg,#16a34a,#4ade80)', transition: 'width .25s ease' }} />
@@ -2081,9 +2122,9 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         {/* Score HUD top-left */}
         {!cameraIdleOff && (
           <div style={{ position: 'absolute', top: 10, left: 10, zIndex: 3, pointerEvents: 'none', background: 'rgba(8,13,24,.66)', borderRadius: 18, padding: '8px 14px 10px', backdropFilter: 'blur(6px)' }}>
-            <div style={{ fontSize: 10, fontWeight: 900, letterSpacing: '.08em', color: '#93c5fd' }}>ПОВТОРЕНИЯ</div>
+            <div style={{ fontSize: 10, fontWeight: 900, letterSpacing: '.08em', color: '#93c5fd' }}>{tr('train.repsWord')}</div>
             <div style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 56, lineHeight: 1.02, color: hud.formIssue && hud.reps > 0 ? '#fde68a' : '#ffffff' }}>{hud.reps}</div>
-            <div style={{ fontSize: 11, color: '#cbd5e1', fontWeight: 700 }}>макс. серия {hud.bestSet}</div>
+            <div style={{ fontSize: 11, color: '#cbd5e1', fontWeight: 700 }}>{tr('train.maxSeries', { n: hud.bestSet })}</div>
           </div>
         )}
 
@@ -2096,14 +2137,14 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
         {duelLike && roundPhase === 'active' && (
           <div style={{ position: 'absolute', top: 118, left: '50%', transform: 'translateX(-50%)', zIndex: 3, background: timeLeft <= 10 ? 'rgba(220,38,38,.88)' : 'rgba(15,23,42,.78)', padding: '4px 14px', borderRadius: 999, fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 20 }}>
-            ⏱ {timeLeft} с
+            ⏱ {timeLeft} {tr('common.sec')}
           </div>
         )}
 
         {roundPhase === 'countdown' && (
           <div className="center" style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', zIndex: 4, background: 'rgba(4,8,18,.28)', pointerEvents: 'none' }}>
             <div style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 112, lineHeight: 1, color: '#4ade80', textShadow: '0 8px 32px rgba(0,0,0,.7)' }}>{countdownNum || 5}</div>
-            <div className="bold" style={{ fontSize: 18, marginTop: 8, textShadow: '0 2px 8px #000' }}>Приготовься… счёт пойдёт после сигнала</div>
+            <div className="bold" style={{ fontSize: 18, marginTop: 8, textShadow: '0 2px 8px #000' }}>{tr('auto.train.getReadyCountdown', undefined, 'Приготовься… счёт пойдёт после сигнала')}</div>
           </div>
         )}
 
@@ -2112,13 +2153,13 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         <div style={{ position: 'absolute', left: 10, right: 10, bottom: 10, zIndex: 3, pointerEvents: 'none' }}>
           <div style={{ background: 'rgba(8,13,24,.72)', borderRadius: 14, padding: '7px 10px', marginBottom: 8 }}>
             <div className="between" style={{ fontSize: 10, fontWeight: 800, color: '#cbd5e1', marginBottom: 4 }}>
-              <span>{!hud.ready && cameraOn ? 'ГОТОВ — ЗАНИМАЙ ПОЗИЦИЮ' : `ФАЗА: ${phaseLabel}`}</span>
-              <span>{ex === 'situp' ? 'амплитуда' : 'глубина'} {hud.depthPct}%</span>
+              <span>{!hud.ready && cameraOn ? tr('train.readyGo') : tr('train.phasePrefix', { p: phaseLabel })}</span>
+              <span>{ex === 'situp' ? tr('train.amplitude') : tr('train.depth')} {hud.depthPct}%</span>
             </div>
             <div className="bar bar-blue" style={{ height: 9 }}><i style={{ width: `${hud.depthPct}%` }} /></div>
           </div>
           <div style={{ ...hintBannerStyle, border: '1px solid', borderRadius: 16, padding: '10px 12px', fontWeight: 800, fontSize: 13.5, lineHeight: 1.3, textAlign: 'center', boxShadow: '0 6px 20px rgba(0,0,0,.35)' }}>
-            {cameraOn ? hintText : (hud.reps > 0 ? `Счёт сохранён (${hud.reps}) — включи камеру, чтобы продолжить` : 'Включи камеру и следуй подсказкам Огурчика')}
+            {cameraOn ? hintText : (hud.reps > 0 ? tr('train.camOffCountSaved', { n: hud.reps }) : tr('train.camOffFollow'))}
           </div>
         </div>
         )}
@@ -2127,9 +2168,9 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         {(camStatus === 'model' || camStatus === 'camera') && (
           <div className="center" style={{ position: 'absolute', inset: 0, zIndex: 5, background: 'rgba(7,11,20,.86)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
             <div style={{ animation: 'pbPulseSoft 1.1s ease-in-out infinite' }}><Mascot size={120} mood="hype" /></div>
-            <div className="bold mt12" style={{ fontSize: 17 }}>{camStatus === 'model' ? 'Загружаю модель зрения Огурчика…' : 'Включаю камеру…'}</div>
+            <div className="bold mt12" style={{ fontSize: 17 }}>{camStatus === 'model' ? tr('train.modelLoading') : tr('train.camTurningOn')}</div>
             <div className="small muted mt8" style={{ textAlign: 'center' }}>
-              {camStatus === 'model' ? 'При первом запуске — 3–8 сек. Остальное приложение работает как обычно' : 'Видео обрабатывается только на твоём телефоне'}
+              {camStatus === 'model' ? tr('train.modelLoadingSub') : tr('auto.train.privacyShort', undefined, 'Видео обрабатывается только на твоём телефоне')}
             </div>
           </div>
         )}
@@ -2156,31 +2197,31 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             <div className="row" style={{ gap: 10, alignItems: 'center' }}>
               <Mascot size={44} mood={camError ? 'sad' : 'happy'} />
               <div style={{ minWidth: 0 }}>
-                <div className="bold">{camError ? 'Камера не включилась' : 'Готов тренироваться?'}</div>
-                <div className="small muted" style={{ fontSize: 12.5 }}>{camError || (hud.reps > 0 ? `Уже на счету ${hud.reps} повторений — они сохранены` : 'Поставь телефон по схеме выше — Огурчик посчитает')}</div>
+                <div className="bold">{camError ? tr('train.camErrorTitle') : tr('train.camReadyTitle')}</div>
+                <div className="small muted" style={{ fontSize: 12.5 }}>{camError || (hud.reps > 0 ? tr('train.camRepsSaved', { n: hud.reps }) : tr('train.camOffSub'))}</div>
               </div>
             </div>
             <div className="small" style={{ marginTop: 10, fontSize: 11.5, lineHeight: 1.35, color: '#a7f3d0', background: 'rgba(34,197,94,.08)', borderRadius: 10, padding: '7px 10px' }}>
-              🔒 Видео обрабатывается только на твоём телефоне и никуда не отправляется{' '}
+              🔒 {tr('train.privacyCamNote')}{' '}
               <button
                 type="button"
                 onClick={() => go('/privacy')}
                 style={{ background: 'none', border: 0, padding: 0, color: '#7dd3fc', fontSize: 11.5, textDecoration: 'underline', cursor: 'pointer' }}
               >
-                Подробнее
+                {tr('train.learnMore')}
               </button>
             </div>
             <button className="btn btn-primary btn-block mt12" style={{ fontSize: 17, padding: '15px 18px' }} onClick={() => void startCamera()}>
-              {camError ? 'Попробовать снова' : hud.reps > 0 ? 'Включить камеру и продолжить' : 'Включить камеру'}
+              {camError ? tr('common.retry') : hud.reps > 0 ? tr('train.camStartContinue') : tr('train.camStart')}
             </button>
           </div>
         )}
 
         {mode === 'ranked' && !searching && !oppConnected && !roundBusy && !duelResult && (
           <div className="card center" style={{ padding: 16, borderColor: 'rgba(251,191,36,.4)' }}>
-            <Mascot size={116} mood="hype" line="Готов к честному бою на рейтинг? Камера следит за техникой — побеждает сильнейший!" />
-            <div className="h2 mt8">Рейтинговый матч · {SHORT_EX[ex]}</div>
-            <div className="small muted mt8">Твой рейтинг: {myElo} ELO{tier ? ` · ${tier.name}` : ''}</div>
+            <Mascot size={116} mood="hype" line={tr('auto.train.rankedMascotLine', undefined, 'Готов к честному бою на рейтинг? Камера следит за техникой — побеждает сильнейший!')} />
+            <div className="h2 mt8">{tr('train.rankedTitle', { ex: exNameOf(ex) })}</div>
+            <div className="small muted mt8">{tr('auto.train.yourEloRating', { elo: myElo }, 'Твой рейтинг: {elo} ELO')}{tier ? ` · ${tierName}` : ''}</div>
             {camError && !cameraOn && <div className="small mt8" style={{ color: '#fca5a5' }}>{camError}</div>}
             <button
               className="btn btn-gold btn-block mt12"
@@ -2190,26 +2231,26 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                 void startSearch();
               }}
             >
-              {cameraOn ? 'Найти соперника' : camError ? 'Попробовать снова — включить камеру и искать' : 'Включить камеру и искать соперника'}
+              {cameraOn ? tr('train.findOpponent') : camError ? tr('auto.train.retryCamAndSearch', undefined, 'Попробовать снова — включить камеру и искать') : tr('auto.train.camAndFindOpp', undefined, 'Включить камеру и искать соперника')}
             </button>
           </div>
         )}
 
         {cameraOn && (
           <div className="row" style={{ gap: 8 }}>
-            <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={handleStopCameraClick}>Выключить камеру</button>
-            {!duelLike && <button className="btn btn-outline btn-sm" onClick={() => resetLocalCounter()}>Сбросить счёт</button>}
-            {duelLike && !roundBusy && <button className="btn btn-outline btn-sm" onClick={() => { resetLocalCounter(); sendPeer({ t: 'n', n: 0 }); }}>Сбросить счёт</button>}
+            <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={handleStopCameraClick}>{tr('train.disconnectCam')}</button>
+            {!duelLike && <button className="btn btn-outline btn-sm" onClick={() => resetLocalCounter()}>{tr('train.resetSet')}</button>}
+            {duelLike && !roundBusy && <button className="btn btn-outline btn-sm" onClick={() => { resetLocalCounter(); sendPeer({ t: 'n', n: 0 }); }}>{tr('train.resetSet')}</button>}
           </div>
         )}
 
         {!duelLike && (cameraOn || hud.reps > 0) && (
           <>
             <button className="btn btn-primary btn-block" style={{ fontSize: 18, padding: '16px 18px' }} disabled={hud.reps < 1 || finishing} onClick={() => void finishSet()}>
-              {finishing ? 'Записываю результат…' : hud.reps >= 1 ? `Завершить подход (${hud.reps})` : 'Двигайся — Огурчик считает'}
+              {finishing ? tr('train.savingResult') : hud.reps >= 1 ? tr('train.finishSet', { n: hud.reps }) : tr('train.keepMoving')}
             </button>
             {!cameraOn && hud.reps > 0 && (
-              <button className="btn btn-dark btn-sm btn-block" disabled={finishing} onClick={() => resetLocalCounter()}>Сбросить счёт</button>
+              <button className="btn btn-dark btn-sm btn-block" disabled={finishing} onClick={() => resetLocalCounter()}>{tr('train.resetSet')}</button>
             )}
           </>
         )}
@@ -2217,20 +2258,20 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         {duelLike && (
           <>
             {mode === 'duel' && !roundBusy && !oppConnected && !isHostInRound && (
-              <div className="small muted center">Совет: включи камеру заранее и ляг в позицию — когда соперник войдёт, вы сразу будете готовы.</div>
+              <div className="small muted center">{tr('auto.train.duelTipPrepare', undefined, 'Совет: включи камеру заранее и ляг в позицию — когда соперник войдёт, вы сразу будете готовы.')}</div>
             )}
             {oppConnected && !roundBusy && !duelResult && (
               <>
                 {isHostInRound ? (
                   <>
                     <button className="btn btn-primary btn-block" onClick={hostStartRound} disabled={!cameraOn}>
-                      {cameraOn ? (oppReady ? 'Старт раунда (соперник готов!)' : 'Старт раунда (60 сек)') : 'Включи камеру для старта'}
+                      {cameraOn ? (oppReady ? tr('auto.train.startRoundOppReady', undefined, 'Старт раунда (соперник готов!)') : tr('train.startRoundBtn')) : tr('auto.train.enableCamForStart', undefined, 'Включи камеру для старта')}
                     </button>
-                    {!cameraOn && <div className="small muted center">Включи камеру выше — бой стартует автоматически или по кнопке.</div>}
+                    {!cameraOn && <div className="small muted center">{tr('auto.train.camAboveAutoStart', undefined, 'Включи камеру выше — бой стартует автоматически или по кнопке.')}</div>}
                   </>
                 ) : (
                   <button className="btn btn-primary btn-block" onClick={guestReady} disabled={!cameraOn}>
-                    {myReady ? 'Готов ✓ Ждём старта от создателя' : cameraOn ? 'Готов' : 'Сначала включи камеру'}
+                    {myReady ? tr('auto.train.readyWaitHost', undefined, 'Готов ✓ Ждём старта от создателя') : cameraOn ? tr('auto.train.readyBtn', undefined, 'Готов') : tr('auto.train.enableCamFirst', undefined, 'Сначала включи камеру')}
                   </button>
                 )}
               </>
@@ -2238,7 +2279,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
             {roundBusy && (
               <button className="btn btn-danger btn-block" onClick={surrenderRound}>
-                {surrenderConfirm ? 'Точно сдаться? Нажми ещё раз' : 'Сдаться'}
+                {surrenderConfirm ? tr('auto.train.surrenderConfirmBtn', undefined, 'Точно сдаться? Нажми ещё раз') : tr('auto.train.surrenderBtn', undefined, 'Сдаться')}
               </button>
             )}
 
@@ -2259,20 +2300,24 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           <div className="row" style={{ gap: 14 }}>
             <div style={{ animation: 'pbPulseSoft 1s ease-in-out infinite', flexShrink: 0 }}><Mascot size={92} mood="hype" /></div>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div className="bold" style={{ fontSize: 16 }}>Ищем соперника твоего уровня…</div>
-              <div className="small muted mt8">Прошло {searchElapsed} с · попытка {searchAttempt + 1}</div>
-              {searchAttempt >= 1 && <div className="small mt8" style={{ color: '#fcd34d' }}>Расширяю поиск рейтинга</div>}
+              <div className="bold" style={{ fontSize: 16 }}>{tr('auto.train.searchingLevel', undefined, 'Ищем соперника твоего уровня…')}</div>
+              <div className="small muted mt8">{tr('auto.train.searchElapsedInfo', { s: searchElapsed, n: searchAttempt + 1 }, 'Прошло {s} с · попытка {n}')}</div>
+              {searchAttempt >= 1 && <div className="small mt8" style={{ color: '#fcd34d' }}>{tr('auto.train.wideningSearch', undefined, 'Расширяю поиск рейтинга')}</div>}
             </div>
           </div>
-          <button className="btn btn-danger btn-block mt12" onClick={cancelSearch}>Отменить поиск</button>
+          <button className="btn btn-danger btn-block mt12" onClick={cancelSearch}>{tr('auto.train.cancelSearch', undefined, 'Отменить поиск')}</button>
         </div>
       )}
 
       {mode === 'ranked' && !searching && oppConnected && !roundBusy && !duelResult && (
         <div className="card mt12 center">
-          <Mascot size={96} mood="hype" line={`Соперник найден: ${oppName}`} />
-          <div className="bold mt8">Соперник найден: {oppName}{oppElo ? ` · ELO ${oppElo}` : ''}</div>
-          <div className="small muted mt8">{isHostInRound ? 'Раунд стартует автоматически, когда камера включена.' : 'Ты в роли гостя — создатель комнаты запустит раунд.'}</div>
+          <Mascot size={96} mood="hype" line={tr('auto.train.oppFoundShort', { name: oppDisplayName }, 'Соперник найден: {name}')} />
+          <div className="bold mt8">
+            {oppElo
+              ? tr('auto.train.oppFoundElo', { name: oppDisplayName, elo: oppElo }, 'Соперник найден: {name} · ELO {elo}')
+              : tr('auto.train.oppFoundShort', { name: oppDisplayName }, 'Соперник найден: {name}')}
+          </div>
+          <div className="small muted mt8">{isHostInRound ? tr('auto.train.hostAutoStartNote', undefined, 'Раунд стартует автоматически, когда камера включена.') : tr('auto.train.guestWaitHostNote', undefined, 'Ты в роли гостя — создатель комнаты запустит раунд.')}</div>
         </div>
       )}
 
@@ -2283,45 +2328,45 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             <Mascot size={110} mood={finalMascot.mood} line={finalMascot.line} />
           </div>
           <h2 className="h1 mt8">
-            {summary.reps === 0 ? 'Пока 0 повторений' : mode === 'challenge' ? (summary.reps > targetReps ? 'Победа в вызове!' : summary.reps === targetReps ? 'Ничья в вызове!' : 'Вызов не покорился') : 'Подход засчитан!'}
+            {summary.reps === 0 ? tr('train.resultZero') : mode === 'challenge' ? (summary.reps > targetReps ? tr('auto.train.challengeWinTitle', undefined, 'Победа в вызове!') : summary.reps === targetReps ? tr('auto.train.challengeDrawTitle', undefined, 'Ничья в вызове!') : tr('auto.train.challengeLostTitle', undefined, 'Вызов не покорился')) : tr('train.resultTitle')}
           </h2>
 
           {summary.reps === 0 ? (
             <>
-              <p className="small muted mt12" style={{ fontSize: 14 }}>Ноль — тоже начало. Давай попробуем ещё раз, только включи камеру и встань в упор!</p>
-              <button className="btn btn-primary btn-block mt16" onClick={startAnotherSet}>Попробовать снова</button>
-              <button className="btn btn-dark btn-block mt8" onClick={() => go('/')}>На главную</button>
+              <p className="small muted mt12" style={{ fontSize: 14 }}>{tr('train.zeroTip')}</p>
+              <button className="btn btn-primary btn-block mt16" onClick={startAnotherSet}>{tr('train.tryAgain')}</button>
+              <button className="btn btn-dark btn-block mt8" onClick={() => go('/')}>{tr('train.toHome')}</button>
             </>
           ) : (
             <>
               <div className="grid2 mt12" style={{ gap: 8 }}>
-                <StatTile label="Повторений" value={String(summary.reps)} accent="#4ade80" />
-                <StatTile label="Лучшая серия" value={String(summary.bestSet)} accent="#7dd3fc" />
-                <StatTile label="Время" value={`${summary.durationSec} с`} />
-                <StatTile label="Качество техники" value={`${summary.qualityPct}%`} accent="#fcd34d" />
+                <StatTile label={tr('train.statReps')} value={String(summary.reps)} accent="#4ade80" />
+                <StatTile label={tr('train.statBestSet')} value={String(summary.bestSet)} accent="#7dd3fc" />
+                <StatTile label={tr('train.statTime')} value={`${summary.durationSec} ${tr('common.sec')}`} />
+                <StatTile label={tr('train.statQuality')} value={`${summary.qualityPct}%`} accent="#fcd34d" />
               </div>
 
               <div className="row center mt12" style={{ justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
                 {(workoutResult?.xpGained ?? 0) > 0 && <span className="chip chip-green">+{workoutResult?.xpGained} XP</span>}
-                {(workoutResult?.coinsGained ?? 0) > 0 && <span className="chip chip-gold">+{workoutResult?.coinsGained} монет</span>}
-                {finishing && <span className="chip chip-blue">Сохраняем на сервере…</span>}
-                {manualSyncOk && !summary.offline && !workoutResult && <span className="chip chip-green">Отправлено на сервер ✓</span>}
+                {(workoutResult?.coinsGained ?? 0) > 0 && <span className="chip chip-gold">+{workoutResult?.coinsGained} {tr('auto.train.coinsWord', undefined, 'монет')}</span>}
+                {finishing && <span className="chip chip-blue">{tr('train.savingOnServer')}</span>}
+                {manualSyncOk && !summary.offline && !workoutResult && <span className="chip chip-green">{tr('train.sentOk')}</span>}
                 {!summary.offline && !finishing && workoutResult && !workoutResult.xpGained && (
-                  <span className="chip chip-green">Записано на сервере ✓</span>
+                  <span className="chip chip-green">{tr('auto.train.savedOnServer', undefined, 'Записано на сервере ✓')}</span>
                 )}
               </div>
 
               {summary.offline && (
                 <div className="card mt12" style={{ padding: 13, textAlign: 'left', background: 'rgba(34,197,94,.10)', borderColor: 'rgba(74,222,128,.38)' }}>
                   <div className="small" style={{ color: '#bbf7d0', lineHeight: 1.4, fontSize: 12.5 }}>
-                    Сохранено на устройстве. Результат не потеряется — отправим автоматически при появлении сети.
+                    {tr('train.offlineQueueMsg')}
                   </div>
                   <button
                     className="btn btn-primary btn-block mt12"
                     disabled={sendingPending}
                     onClick={() => void syncPendingNow(true)}
                   >
-                    {sendingPending ? 'Отправляем…' : 'Отправить сейчас'}
+                    {sendingPending ? tr('train.sendingNow') : tr('train.sendNow')}
                   </button>
                 </div>
               )}
@@ -2329,12 +2374,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
               {(workoutResult || mainQuest) && (
                 <div className="card mt12" style={{ textAlign: 'left', padding: 14, background: 'rgba(255,255,255,.03)' }}>
                   <div className="row between small">
-                    <span className="bold">🔥 Серия дней: {workoutResult?.profile?.streakCurrent ?? profile?.streakCurrent ?? 0}</span>
-                    {workoutResult?.streakToday && <span className="chip chip-green">Серия сохранена!</span>}
+                    <span className="bold">{tr('train.streakDaysLabel', { n: workoutResult?.profile?.streakCurrent ?? profile?.streakCurrent ?? 0 })}</span>
+                    {workoutResult?.streakToday && <span className="chip chip-green">{tr('train.streakSaved')}</span>}
                   </div>
                   {mainQuest && (
                     <div className="mt12">
-                      <div className="row between small muted"><span>Дневная цель</span><span>{modalGoalProgress} / {mainQuest.target}</span></div>
+                      <div className="row between small muted"><span>{tr('train.dailyGoalLabel')}</span><span>{modalGoalProgress} / {mainQuest.target}</span></div>
                       <div className="bar bar-gold mt8"><i style={{ width: `${Math.min(100, (modalGoalProgress / Math.max(1, mainQuest.target)) * 100)}%` }} /></div>
                     </div>
                   )}
@@ -2345,31 +2390,31 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                       disabled={claimingReward}
                       onClick={async () => { setClaimingReward(true); const ok = await claimQuest('main'); setClaimingReward(false); if (ok) setRewardClaimed(true); }}
                     >
-                      {claimingReward ? 'Забираем…' : `Забрать награду +${mainQuest.xpReward} XP +${mainQuest.coinReward} монет`}
+                      {claimingReward ? tr('home.claiming') : tr('auto.train.claimRewardCoins', { xp: mainQuest.xpReward, coins: mainQuest.coinReward }, 'Забрать награду +{xp} XP +{coins} монет')}
                     </button>
                   )}
                   {((mainQuest?.completed && mainQuest?.claimed) || rewardClaimed) && (
-                    <div className="mt12"><span className="chip chip-green">Награда получена ✓</span></div>
+                    <div className="mt12"><span className="chip chip-green">{tr('train.rewardReceived')}</span></div>
                   )}
                 </div>
               )}
 
               {mode === 'challenge' && (
                 <div className="card mt12" style={{ padding: 14, background: summary.reps > targetReps ? 'rgba(34,197,94,.12)' : 'rgba(251,191,36,.08)' }}>
-                  <div className="bold" style={{ fontSize: 16 }}>Ты: {summary.reps} · Результат {challenge?.creatorName || 'друга'}: {targetReps}</div>
+                  <div className="bold" style={{ fontSize: 16 }}>{tr('auto.train.challengeScoreLine', { my: summary.reps, name: challenge?.creatorName || tr('auto.train.friendFallback', undefined, 'друга'), target: targetReps }, 'Ты: {my} · Результат {name}: {target}')}</div>
                   {summary.reps > targetReps ? (
-                    <div className="small mt8" style={{ color: '#86efac' }}>Победа в вызове! +60 монет и +50 XP (начисляются на сервере)</div>
+                    <div className="small mt8" style={{ color: '#86efac' }}>{tr('auto.train.challengeWinReward', undefined, 'Победа в вызове! +60 монет и +50 XP (начисляются на сервере)')}</div>
                   ) : summary.reps === targetReps ? (
-                    <div className="small mt8" style={{ color: '#fde68a' }}>Ничья! Чтобы победить, нужно хотя бы одно повторение больше.</div>
+                    <div className="small mt8" style={{ color: '#fde68a' }}>{tr('auto.train.challengeDrawHint', undefined, 'Ничья! Чтобы победить, нужно хотя бы одно повторение больше.')}</div>
                   ) : (
-                    <div className="small mt8" style={{ color: '#fca5a5' }}>До рекорда не хватило {targetReps - summary.reps} повторений</div>
+                    <div className="small mt8" style={{ color: '#fca5a5' }}>{tr('auto.train.challengeMissingReps', { n: targetReps - summary.reps }, 'До рекорда не хватило {n} повторений')}</div>
                   )}
                 </div>
               )}
 
               <details className="mt12" style={{ textAlign: 'left' }} open={search.cal === '1' ? true : undefined}>
                 <summary style={{ cursor: 'pointer', textAlign: 'center', fontSize: 12.5, color: '#94a3b8', fontWeight: 700, padding: '6px 0' }}>
-                  Поделиться результатом · калибровка
+                  {tr('train.detailsShareCal')}
                 </summary>
                 <div className="col mt8" style={{ gap: 10 }}>
                   {mode !== 'challenge' && workoutResult?.workoutId && (
@@ -2386,11 +2431,11 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                             if (chal) setCreatedChallenge(chal);
                           }}
                         >
-                          {creatingChallenge ? 'Создаём вызов…' : 'Бросить вызов другу с этим результатом'}
+                          {creatingChallenge ? tr('auto.train.creatingChallenge', undefined, 'Создаём вызов…') : tr('auto.train.challengeFriendWithResult', undefined, 'Бросить вызов другу с этим результатом')}
                         </button>
                       ) : (
                         <>
-                          <div className="bold small mb8">Ссылка на вызов готова:</div>
+                          <div className="bold small mb8">{tr('auto.train.challengeLinkReady', undefined, 'Ссылка на вызов готова:')}</div>
                           <div className="small" style={{ wordBreak: 'break-all', userSelect: 'all', color: '#7dd3fc', background: '#0f172a', padding: 10, borderRadius: 12 }}>
                             https://t.me/pushupbattleapp_bot/pushupbattle?startapp={createdChallenge.code}
                           </div>
@@ -2400,9 +2445,9 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                               style={{ flex: 1 }}
                               onClick={() => {
                                 const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}`;
-                                shareUrl(link, `Я сделал ${summary.reps} ${(EXERCISE_NAMES[ex] || ex).toLowerCase()} с камерой в Pushup Battle! Сможешь больше? Проверь на камере!`);
+                                shareUrl(link, tr('auto.train.shareChallengeText', { n: summary.reps, ex: exNameOf(ex, true).toLowerCase() }, 'Я сделал {n} {ex} с камерой в Pushup Battle! Сможешь больше? Проверь на камере!'));
                               }}
-                            >Отправить в Telegram</button>
+                            >{tr('auto.train.sendToTelegram', undefined, 'Отправить в Telegram')}</button>
                             <button
                               className="btn btn-outline btn-sm"
                               style={{ flex: 1 }}
@@ -2411,7 +2456,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                                 const ok = await copyText(link);
                                 if (ok) { setCopied(true); setTimeout(() => setCopied(false), 2200); }
                               }}
-                            >{copied ? 'Скопировано ✓' : 'Скопировать'}</button>
+                            >{copied ? tr('common.copied') : tr('common.copy')}</button>
                           </div>
                         </>
                       )}
@@ -2420,7 +2465,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
                   <div className="card" style={{ padding: 14, borderColor: 'rgba(56,189,248,.4)' }}>
                     {calDone ? (
-                      <div className="bold small center" style={{ color: '#4ade80', textAlign: 'center' }}>Готово! Цели подстроены под тебя ✓</div>
+                      <div className="bold small center" style={{ color: '#4ade80', textAlign: 'center' }}>{tr('auto.train.goalsCalibratedOk', undefined, 'Готово! Цели подстроены под тебя ✓')}</div>
                     ) : (
                       <button
                         className="btn btn-secondary btn-block"
@@ -2437,15 +2482,15 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                           setCalSaving(false);
                           if (ok) setCalDone(true);
                         }}
-                      >{calSaving ? 'Настраиваем…' : `Сделать мой базовый уровень (${summary.bestSet})`}</button>
+                      >{calSaving ? tr('auto.train.calibrating', undefined, 'Настраиваем…') : tr('train.calBaseBtn', { n: summary.bestSet })}</button>
                     )}
                   </div>
                 </div>
               </details>
 
               <div className="col mt16" style={{ gap: 8 }}>
-                <button className="btn btn-primary btn-block" onClick={startAnotherSet}>Ещё подход</button>
-                <button className="btn btn-dark btn-block" onClick={() => go('/')}>На главную</button>
+                <button className="btn btn-primary btn-block" onClick={startAnotherSet}>{tr('train.anotherSet')}</button>
+                <button className="btn btn-dark btn-block" onClick={() => go('/')}>{tr('train.toHome')}</button>
               </div>
             </>
           )}
@@ -2467,7 +2512,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
               </div>
               <div className="h1 muted">:</div>
               <div className="col center" style={{ flex: 1 }}>
-                <div className="small muted">{oppName}</div>
+                <div className="small muted">{oppDisplayName}</div>
                 <div style={{ fontFamily: "'Rubik', sans-serif", fontSize: 44, fontWeight: 900, color: '#38bdf8' }}>{duelResult.oppScore}</div>
               </div>
             </div>
@@ -2476,7 +2521,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           <div className="mt12">
             {duelResult.confirmed && (
               <div>
-                <span className="chip chip-green">Рейтинг подтверждён сервером</span>
+                <span className="chip chip-green">{tr('auto.train.eloConfirmedByServer', undefined, 'Рейтинг подтверждён сервером')}</span>
                 <div className="mt8 bold" style={{ fontSize: 20, color: (duelResult.delta || 0) >= 0 ? '#4ade80' : '#f87171' }}>
                   {(duelResult.delta || 0) >= 0 ? `+${duelResult.delta || 0}` : String(duelResult.delta)}
                   {duelResult.newElo !== undefined ? ` · ELO ${duelResult.newElo}` : ''}
@@ -2484,27 +2529,27 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
               </div>
             )}
             {duelResult.eloPending && !duelResult.confirmed && (
-              <div className="small muted">⏳ Отправляем счёт и ждём подтверждения соперника (до 15 сек)…</div>
+              <div className="small muted">{tr('auto.train.eloWaitingConfirm', undefined, '⏳ Отправляем счёт и ждём подтверждения соперника (до 15 сек)…')}</div>
             )}
             {duelResult.eloFailed && !duelResult.confirmed && (
-              <div className="small" style={{ color: '#fcd34d' }}>Сервер пока не подтвердил рейтинг — результат дуэли записан на экране, проверь историю позже.</div>
+              <div className="small" style={{ color: '#fcd34d' }}>{tr('auto.train.eloNotConfirmedYet', undefined, 'Сервер пока не подтвердил рейтинг — результат дуэли записан на экране, проверь историю позже.')}</div>
             )}
           </div>
 
           <div className="col mt16" style={{ gap: 8 }}>
             {mode === 'ranked' ? (
               <>
-                <button className="btn btn-gold btn-block" onClick={() => { prepareAnotherRound(); void startSearch(); }}>Найти нового соперника</button>
-                <button className="btn btn-primary btn-block" onClick={prepareAnotherRound}>Остаться и сыграть ещё</button>
+                <button className="btn btn-gold btn-block" onClick={() => { prepareAnotherRound(); void startSearch(); }}>{tr('auto.train.findNewOpponent', undefined, 'Найти нового соперника')}</button>
+                <button className="btn btn-primary btn-block" onClick={prepareAnotherRound}>{tr('auto.train.stayAndPlayMore', undefined, 'Остаться и сыграть ещё')}</button>
               </>
             ) : (
-              <button className="btn btn-primary btn-block" onClick={prepareAnotherRound}>Ещё раунд</button>
+              <button className="btn btn-primary btn-block" onClick={prepareAnotherRound}>{tr('auto.train.anotherRound', undefined, 'Ещё раунд')}</button>
             )}
             <div className="row" style={{ gap: 8 }}>
               <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={() => go(mode === 'duel' ? '/duel' : '/')}>
-                {mode === 'duel' ? 'В дуэль с другом' : 'На главную'}
+                {mode === 'duel' ? tr('auto.train.toDuelWithFriend', undefined, 'В дуэль с другом') : tr('train.toHome')}
               </button>
-              <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={() => go('/')}>На главную</button>
+              <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={() => go('/')}>{tr('train.toHome')}</button>
             </div>
           </div>
         </ModalShell>

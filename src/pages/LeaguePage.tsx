@@ -2,28 +2,31 @@ import { useCallback, useEffect, useState } from 'react';
 import { Mascot } from '../game/mascot';
 import { LEAGUE_TIERS } from '../game/config.mjs';
 import { useStore } from '../lib/store';
+import { useI18n } from '../lib/i18n';
 import type { LeagueData, LeagueRow } from '../lib/types';
 import { haptic } from '../lib/telegram';
 
 type ZoneKind = 'promo' | 'hold' | 'demo';
+type TranslateFn = (key: string, params?: Record<string, string | number>, defaultValue?: string) => string;
 
-const ZONE_META: Record<ZoneKind, { label: string; color: string; bg: string }> = {
-  promo: { label: 'ЗОНА ПОВЫШЕНИЯ', color: '#22c55e', bg: 'rgba(34,197,94,0.08)' },
-  hold: { label: 'ЗОНА УДЕРЖАНИЯ', color: 'rgba(148,163,184,0.55)', bg: 'transparent' },
-  demo: { label: 'ЗОНА ПОНИЖЕНИЯ', color: '#ef4444', bg: 'rgba(239,68,68,0.07)' },
+const ZONE_META: Record<ZoneKind, { color: string; bg: string }> = {
+  promo: { color: '#22c55e', bg: 'rgba(34,197,94,0.08)' },
+  hold: { color: 'rgba(148,163,184,0.55)', bg: 'transparent' },
+  demo: { color: '#ef4444', bg: 'rgba(239,68,68,0.07)' },
 };
 
-function formatRemaining(iso: string, now: number): string {
+function formatRemaining(iso: string, now: number, tr: TranslateFn): string {
   const target = new Date(iso).getTime();
   if (Number.isNaN(target)) return '—';
   const ms = Math.max(0, target - now);
   const d = Math.floor(ms / 86400000);
   const h = Math.floor((ms % 86400000) / 3600000);
   const m = Math.floor((ms % 3600000) / 60000);
-  return `${d}д ${h}ч ${m}м`;
+  return tr('auto.league.timeLeftFormat', { d, h, m }, '{d}д {h}ч {m}м');
 }
 
 export function LeaguePage({ go }: { go: (to: string) => void }) {
+  const { t: tr } = useI18n();
   const { profile, getLeague } = useStore();
   const [data, setData] = useState<LeagueData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -56,8 +59,8 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
       <div className="page">
         <div className="card center" style={{ padding: '36px 20px' }}>
           <Mascot size={96} mood="rest" />
-          <div className="h2 mt12">Собираю таблицу лиги…</div>
-          <div className="muted small mt8">Огурчик сравнивает очки и рассаживает соперников по местам</div>
+          <div className="h2 mt12">{tr('auto.league.loadingTitle', undefined, 'Собираю таблицу лиги…')}</div>
+          <div className="muted small mt8">{tr('auto.league.loadingSub', undefined, 'Огурчик сравнивает очки и рассаживает соперников по местам')}</div>
         </div>
       </div>
     );
@@ -68,10 +71,10 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
       <div className="page">
         <div className="card center" style={{ padding: '30px 20px' }}>
           <Mascot size={90} mood="sad" />
-          <div className="h2 mt12">Таблица не загрузилась</div>
-          <div className="muted small mt8 mb16">Похоже, связь с сервером пропала на пару секунд</div>
+          <div className="h2 mt12">{tr('auto.league.errorTitle', undefined, 'Таблица не загрузилась')}</div>
+          <div className="muted small mt8 mb16">{tr('auto.league.errorSub', undefined, 'Похоже, связь с сервером пропала на пару секунд')}</div>
           <button type="button" className="btn btn-primary btn-block" onClick={() => { haptic('medium'); loadLeague(true, true); }}>
-            Попробовать снова
+            {tr('common.retry')}
           </button>
         </div>
       </div>
@@ -97,10 +100,31 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
     userId: profile.id,
     rank: rows.length + 1,
     points: 0,
-    name: profile.displayName || 'Я',
+    name: profile.displayName || tr('train.youLabel'),
     level: profile.level,
     isMe: true,
   } : null;
+
+  const tierName = (name: string): string => {
+    if (name === 'Бронза') return tr('tier.bronze', undefined, name);
+    if (name === 'Серебро') return tr('tier.silver', undefined, name);
+    if (name === 'Золото') return tr('tier.gold', undefined, name);
+    if (name === 'Алмаз') return tr('tier.diamond', undefined, name);
+    if (name === 'Легенда') return tr('tier.legend', undefined, name);
+    if (name === 'Платина') return tr('tier.platinum', undefined, name);
+    if (name === 'Бронзовая лига') return tr('tier.leagueBronze', undefined, name);
+    if (name === 'Серебряная лига') return tr('tier.leagueSilver', undefined, name);
+    if (name === 'Золотая лига') return tr('tier.leagueGold', undefined, name);
+    if (name === 'Алмазная лига') return tr('tier.leagueDiamond', undefined, name);
+    if (name === 'Легендарная лига') return tr('tier.leagueLegend', undefined, name);
+    return name;
+  };
+
+  const zoneLabel: Record<ZoneKind, string> = {
+    promo: tr('auto.league.zonePromo', undefined, 'ЗОНА ПОВЫШЕНИЯ'),
+    hold: tr('auto.league.zoneHold', undefined, 'ЗОНА УДЕРЖАНИЯ'),
+    demo: tr('auto.league.zoneDemo', undefined, 'ЗОНА ПОНИЖЕНИЯ'),
+  };
 
   const last = data.lastResult;
   const lastMood = last ? (last.tier_after > last.tier_before || last.rank <= promo ? 'happy' : last.tier_after < last.tier_before ? 'sad' : 'idle') : 'idle';
@@ -155,13 +179,13 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
             <span className="bold" style={{ fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 120 }}>
               {row.name}
             </span>
-            {row.isMe && <span className="chip chip-gold" style={{ padding: '1px 7px', fontSize: 10 }}>ТЫ</span>}
+            {row.isMe && <span className="chip chip-gold" style={{ padding: '1px 7px', fontSize: 10 }}>{tr('train.youLabel')}</span>}
           </div>
-          <span className="muted small" style={{ fontSize: 11 }}>Ур. {row.level}</span>
+          <span className="muted small" style={{ fontSize: 11 }}>{tr('topbar.level', { n: row.level })}</span>
         </div>
         <div className="col center" style={{ alignItems: 'flex-end', flexShrink: 0 }}>
           <b style={{ fontSize: 19, color: row.isMe ? '#facc15' : 'inherit', lineHeight: 1.1 }}>{row.points}</b>
-          <span className="muted" style={{ fontSize: 10 }}>очков</span>
+          <span className="muted" style={{ fontSize: 10 }}>{tr('auto.league.pointsUnit', undefined, 'очков')}</span>
         </div>
       </div>
     );
@@ -193,13 +217,16 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
               {tierInfo.icon}
             </div>
             <div className="col" style={{ minWidth: 0 }}>
-              <div className="h1" style={{ fontSize: 22, color: tierInfo.color }}>{tierInfo.name}</div>
+              <div className="h1" style={{ fontSize: 22, color: tierInfo.color }}>{tierName(tierInfo.name)}</div>
               <div className="muted small mt8" style={{ fontSize: 12 }}>
-                Недельный марафон · до {tierIdx === 4 ? 'макс. лиги' : 'следующей лиги'}
+                {tierIdx === 4
+                  ? tr('auto.league.marathonMax', undefined, 'Недельный марафон · до макс. лиги')
+                  : tr('auto.league.marathonNext', undefined, 'Недельный марафон · до следующей лиги')}
               </div>
               <div className="small mt8" style={{ fontSize: 12, color: tierInfo.color }}>
-                👥 В группе {size} чел.
+                {tr('auto.league.groupSize', { n: size }, '👥 В группе {n} чел.')}
               </div>
+              <div className="muted mt8" style={{ fontSize: 12, lineHeight: 1.35 }}>{tr('common.leagueVsEloHint')}</div>
             </div>
           </div>
           <Mascot size={88} mood="hype" />
@@ -209,9 +236,9 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
           className="row between card mt12"
           style={{ background: 'rgba(0,0,0,0.26)', marginBottom: 0, padding: '10px 14px', alignItems: 'center' }}
         >
-          <span className="muted small">⏳ До конца недели и пересчёта лиги</span>
+          <span className="muted small">{tr('auto.league.untilReset', undefined, '⏳ До конца недели и пересчёта лиги')}</span>
           <b style={{ fontSize: 18, fontVariantNumeric: 'tabular-nums', color: '#f8fafc' }}>
-            {formatRemaining(data.nextResetAt, now)}
+            {formatRemaining(data.nextResetAt, now, tr)}
           </b>
         </div>
       </div>
@@ -222,15 +249,17 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
             <Mascot size={64} mood={lastMood} />
             <div className="col" style={{ flex: 1, minWidth: 0 }}>
               <div className="small bold" style={{ fontSize: 12, color: '#fbbf24', textTransform: 'uppercase', letterSpacing: 0.4 }}>
-                Итоги прошлой недели
+                {tr('auto.league.lastWeekTitle', undefined, 'Итоги прошлой недели')}
               </div>
               <div className="small mt8" style={{ lineHeight: 1.45 }}>
-                Место <b>#{last.rank}</b> из {last.cohort_size} · <b style={{ color: '#fbbf24' }}>+{last.coins_awarded}</b> монет
+                {tr('auto.league.lastWeekPlace', { rank: last.rank, size: last.cohort_size }, 'Место #{rank} из {size}')} · <b style={{ color: '#fbbf24' }}>+{last.coins_awarded}</b> {tr('auto.league.coinsWord', undefined, 'монет')}
               </div>
               {last.tier_after !== last.tier_before && LEAGUE_TIERS[last.tier_after] && (
                 <div className="muted small" style={{ fontSize: 11 }}>
-                  {last.tier_after > last.tier_before ? 'Повышение! Теперь ты в лиге ' : 'Перенос в лигу '}
-                  {LEAGUE_TIERS[last.tier_after].icon} {LEAGUE_TIERS[last.tier_after].name}
+                  {last.tier_after > last.tier_before
+                    ? tr('auto.league.promotedPrefix', undefined, 'Повышение! Теперь ты в лиге ')
+                    : tr('auto.league.movedPrefix', undefined, 'Перенос в лигу ')}
+                  {LEAGUE_TIERS[last.tier_after].icon} {tierName(LEAGUE_TIERS[last.tier_after].name)}
                 </div>
               )}
             </div>
@@ -240,16 +269,16 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
 
       <div className="card mt12">
         <div className="row between mb8" style={{ alignItems: 'center' }}>
-          <div className="h2">Таблица группы</div>
+          <div className="h2">{tr('auto.league.tableTitle', undefined, 'Таблица группы')}</div>
           <div className="row" style={{ gap: 8, alignItems: 'center' }}>
-            <span className="muted small" style={{ fontSize: 11 }}>Тир {tierIdx + 1}/5</span>
+            <span className="muted small" style={{ fontSize: 11 }}>{tr('auto.league.tierOfFive', { n: tierIdx + 1 }, 'Тир {n}/5')}</span>
             <button
               type="button"
               className="btn btn-outline btn-sm"
               disabled={refreshing}
               onClick={() => { haptic('light'); void loadLeague(false, true); }}
             >
-              {refreshing ? 'Обновляем…' : 'Обновить'}
+              {refreshing ? tr('auto.league.refreshing', undefined, 'Обновляем…') : tr('common.refresh')}
             </button>
           </div>
         </div>
@@ -270,20 +299,20 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
               >
                 <span style={{ fontSize: active ? 24 : 20, lineHeight: 1.1 }}>{t.icon}</span>
                 <span style={{ fontSize: 10, marginTop: 4, color: active ? t.color : undefined, fontWeight: active ? 700 : 400 }}>
-                  {t.short || t.name}
+                  {tierName(t.short || t.name)}
                 </span>
               </div>
             );
           })}
         </div>
         <div className="muted small mt8" style={{ fontSize: 11, lineHeight: 1.4 }}>
-          Топ-7 выходят в следующую лигу · нижние 4 при группе от 10 человек опускаются ниже
+          {tr('auto.league.promoDemoRule', { promo, demo }, 'Топ-{promo} выходят в следующую лигу · нижние {demo} при группе от 10 человек опускаются ниже')}
         </div>
 
         <div className="col mt12" style={{ gap: 0 }}>
           {rows.length === 0 ? (
             <div className="muted small center" style={{ padding: '16px 0' }}>
-              Группа ещё собирается — сделай тренировку и займи первое место!
+              {tr('auto.league.emptyGroup', undefined, 'Группа ещё собирается — сделай тренировку и займи первое место!')}
             </div>
           ) : (
             rows.map((row) => {
@@ -298,10 +327,14 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
                   }}
                 >
                   <span className="bold" style={{ fontSize: 10, letterSpacing: 0.8, color: z === 'promo' ? '#22c55e' : z === 'demo' ? '#ef4444' : '#94a3b8' }}>
-                    {z === 'promo' ? '↑ ' : z === 'demo' ? '↓ ' : ''}{ZONE_META[z].label}
+                    {z === 'promo' ? '↑ ' : z === 'demo' ? '↓ ' : ''}{zoneLabel[z]}
                   </span>
                   <span className="muted" style={{ fontSize: 10 }}>
-                    {z === 'promo' ? `топ-${promo} → ${nextTierInfo.name}` : z === 'demo' ? `места с ${size - demo + 1}` : 'остаёшься в лиге'}
+                    {z === 'promo'
+                      ? tr('auto.league.zonePromoHint', { n: promo, league: tierName(nextTierInfo.name) }, 'топ-{n} → {league}')
+                      : z === 'demo'
+                        ? tr('auto.league.zoneDemoHint', { n: size - demo + 1 }, 'места с {n}')
+                        : tr('auto.league.zoneHoldHint', undefined, 'остаёшься в лиге')}
                   </span>
                 </div>
               ) : null;
@@ -323,13 +356,13 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
       </div>
 
       <div className="card mt12">
-        <div className="h2 mb12">Как начисляются очки лиги</div>
+        <div className="h2 mb12">{tr('auto.league.pointsTitle', undefined, 'Как начисляются очки лиги')}</div>
         <div className="col" style={{ gap: 8 }}>
           {[
-            ['+20', 'любой день с тренировкой'],
-            ['+60', 'выполненная основная цель дня'],
-            ['+20 / +25', 'лёгкое и дополнительное задания'],
-            ['до +20', 'за долю выполнения личной цели дня'],
+            ['+20', tr('auto.league.ruleAnyWorkout', undefined, 'любой день с тренировкой')],
+            ['+60', tr('auto.league.ruleMainGoal', undefined, 'выполненная основная цель дня')],
+            ['+20 / +25', tr('auto.league.ruleExtraGoals', undefined, 'лёгкое и дополнительное задания')],
+            [tr('auto.league.ruleUpTo20Pts', undefined, 'до +20'), tr('auto.league.ruleGoalShare', undefined, 'за долю выполнения личной цели дня')],
           ].map(([pts, desc]) => (
             <div key={pts} className="row" style={{ alignItems: 'center', gap: 10 }}>
               <span className="chip chip-green" style={{ minWidth: 76, justifyContent: 'center', fontWeight: 700 }}>{pts}</span>
@@ -338,14 +371,14 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
           ))}
         </div>
         <p className="muted small mt12" style={{ lineHeight: 1.45, marginBottom: 14 }}>
-          Очки считаются за регулярность и личный прогресс, а не за силовой рекорд — поэтому новичок с целью 5 отжиманий может обогнать опытного спортсмена, который пропускает тренировки.
+          {tr('auto.league.regularityNote', undefined, 'Очки считаются за регулярность и личный прогресс, а не за силовой рекорд — поэтому новичок с целью 5 отжиманий может обогнать опытного спортсмена, который пропускает тренировки.')}
         </p>
         <button
           type="button"
           className="btn btn-primary btn-block"
           onClick={() => { haptic('medium'); go('/train?ex=push&mode=daily'); }}
         >
-          Принести очки лиге — выполнить цель дня
+          {tr('auto.league.goalCta', undefined, 'Принести очки лиге — выполнить цель дня')}
         </button>
       </div>
     </div>

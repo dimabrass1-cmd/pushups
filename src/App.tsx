@@ -9,6 +9,7 @@ import { LeaguePage } from './pages/LeaguePage';
 import { ProfilePage } from './pages/ProfilePage';
 import { preloadPoseModel } from './lib/posePreload';
 import { flushPendingWorkouts } from './lib/pendingWorkouts';
+import { useI18n } from './lib/i18n';
 
 type Route = { path: string; query: Record<string, string>; raw: string };
 
@@ -126,6 +127,7 @@ function LegalPage({ kind, go }: { kind: 'privacy' | 'terms'; go: (to: string) =
 }
 
 export default function App() {
+  const { t } = useI18n();
   const store = useStore();
   const { profile } = store;
   const [route, setRoute] = useState<Route>(() => parseHash());
@@ -237,15 +239,15 @@ export default function App() {
               <div className="tb-link" onClick={() => go('/profile')} style={{ padding: 0, lineHeight: 0 }}>
                 <Mascot size={36} />
               </div>
-              <button className="tb-pill tb-link" style={{ color: '#7dd3fc' }} onClick={() => go('/profile')} title="Уровень">
-                Ур. {profile?.level ?? 1}
+              <button className="tb-pill tb-link" style={{ color: '#7dd3fc' }} onClick={() => go('/profile')} title={t('profile.tabPersona')}>
+                {t('topbar.level', { n: profile?.level ?? 1 })}
               </button>
             </div>
             <div className="row" style={{ gap: 4 }}>
-              <button className="tb-pill tb-link" style={{ color: '#fb923c' }} onClick={() => go('/')} title="Серия дней">
+              <button className="tb-pill tb-link" style={{ color: '#fb923c' }} onClick={() => go('/')} title={t('home.streakLabel')}>
                 🔥 {profile?.streakCurrent ?? 0}
               </button>
-              <button className="tb-pill tb-link" style={{ color: '#fcd34d' }} onClick={() => go('/')} title="Монеты: купи заморозку серии на главной">
+              <button className="tb-pill tb-link" style={{ color: '#fcd34d' }} onClick={() => go('/')} title={t('profile.coinsNote')}>
                 💰 {profile?.coins ?? 0}
               </button>
             </div>
@@ -258,10 +260,10 @@ export default function App() {
       {!isTrain && (
         <nav className="bottomnav">
           <div className="bn-in">
-            <button className={`bn-btn ${activeTab === '/' ? 'active' : ''}`} onClick={() => go('/')}><Icon name="home" />Главная</button>
-            <button className={`bn-btn ${activeTab === '/league' ? 'active' : ''}`} onClick={() => go('/league')}><Icon name="league" />Лига</button>
-            <button className={`bn-btn ${activeTab === '/duel' ? 'active' : ''}`} onClick={() => go('/duel')}><Icon name="duel" />Дуэли</button>
-            <button className={`bn-btn ${activeTab === '/profile' ? 'active' : ''}`} onClick={() => go('/profile')}><Icon name="profile" />Профиль</button>
+            <button className={`bn-btn ${activeTab === '/' ? 'active' : ''}`} onClick={() => go('/')}><Icon name="home" />{t('nav.home')}</button>
+            <button className={`bn-btn ${activeTab === '/league' ? 'active' : ''}`} onClick={() => go('/league')}><Icon name="league" />{t('nav.league')}</button>
+            <button className={`bn-btn ${activeTab === '/duel' ? 'active' : ''}`} onClick={() => go('/duel')}><Icon name="duel" />{t('nav.duel')}</button>
+            <button className={`bn-btn ${activeTab === '/profile' ? 'active' : ''}`} onClick={() => go('/profile')}><Icon name="profile" />{t('nav.profile')}</button>
           </div>
         </nav>
       )}

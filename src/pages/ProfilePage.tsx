@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../lib/store';
 import { openTelegramLink, haptic } from '../lib/telegram';
+import { useI18n, LANGUAGES } from '../lib/i18n';
 import { Mascot } from '../game/mascot';
 import {
   xpProgress, eloTier, EXERCISE_NAMES, ACHIEVEMENTS, getAchievementProgress,
@@ -14,13 +15,6 @@ const EX_NAMES = EXERCISE_NAMES as unknown as Record<string, string>;
 const ACH_LIST = ACHIEVEMENTS as unknown as Array<{
   code: string; title: string; desc: string; coins: number;
 }>;
-
-const CAL_OPTIONS = [
-  { label: 'До 5 отжиманий', hint: 'мягкий старт', push: 4, squat: 8, situp: 8 },
-  { label: '5–10', hint: 'базовый темп', push: 7, squat: 12, situp: 12 },
-  { label: '11–25', hint: 'уверенно', push: 18, squat: 20, situp: 20 },
-  { label: '25+', hint: 'продвинутый', push: 32, squat: 30, situp: 30 },
-];
 
 function tabFromSearch(search?: Record<string, string>): Tab {
   const t = search?.tab;
@@ -42,7 +36,10 @@ function achProgress(code: string, profile: Profile) {
   }
 }
 
-function exName(ex: string): string {
+function exName(ex: string, tr: (k: string) => string): string {
+  if (ex === 'push') return tr('common.exPush');
+  if (ex === 'squat') return tr('common.exSquat');
+  if (ex === 'situp') return tr('common.exCrunch');
   return EX_NAMES[ex] || ex;
 }
 
@@ -82,6 +79,7 @@ function Toggle({ checked, disabled, onChange, label }: {
 }
 
 export function ProfilePage({ go, search }: { go: (to: string) => void; search?: Record<string, string> }) {
+  const { t: tr, lang, setLang } = useI18n();
   const {
     ready, profile, saveSettings, calibrate, pushToast, refresh, recentWorkouts,
     unlockedAchievements, weekActiveDays,
@@ -116,10 +114,10 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
       <div className="page">
         <div className="card center mt16" style={{ padding: '32px 20px' }}>
           <Mascot size={150} mood={ready ? 'rest' : 'idle'} />
-          <div className="h2 mt12">{ready ? 'Профиль пока недоступен' : 'Загружаем профиль…'}</div>
-          <p className="muted small mt8">Попробуй обновить данные или открыть приложение внутри Telegram.</p>
+          <div className="h2 mt12">{ready ? tr('auto.profile.unavailableTitle', undefined, 'Профиль пока недоступен') : tr('auto.profile.loadingTitle', undefined, 'Загружаем профиль…')}</div>
+          <p className="muted small mt8">{tr('auto.profile.unavailableHint', undefined, 'Попробуй обновить данные или открыть приложение внутри Telegram.')}</p>
           <button type="button" className="btn btn-primary btn-block mt12" onClick={() => { void refresh(); }}>
-            Повторить загрузку
+            {tr('auto.profile.reloadBtn', undefined, 'Повторить загрузку')}
           </button>
         </div>
       </div>
@@ -133,6 +131,48 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
   })();
   const winrate = profile.gamesPlayed > 0 ? Math.round((profile.wins / profile.gamesPlayed) * 100) : 0;
   const devTz = deviceTimezone();
+  const dateLocale = lang === 'ru' ? 'ru-RU' : lang;
+
+  const tierName = (name: string): string => {
+    if (name === 'Бронза') return tr('tier.bronze', undefined, name);
+    if (name === 'Серебро') return tr('tier.silver', undefined, name);
+    if (name === 'Золото') return tr('tier.gold', undefined, name);
+    if (name === 'Алмаз') return tr('tier.diamond', undefined, name);
+    if (name === 'Легенда') return tr('tier.legend', undefined, name);
+    if (name === 'Платина') return tr('tier.platinum', undefined, name);
+    if (name === 'Бронзовая лига') return tr('tier.leagueBronze', undefined, name);
+    if (name === 'Серебряная лига') return tr('tier.leagueSilver', undefined, name);
+    if (name === 'Золотая лига') return tr('tier.leagueGold', undefined, name);
+    if (name === 'Алмазная лига') return tr('tier.leagueDiamond', undefined, name);
+    if (name === 'Легендарная лига') return tr('tier.leagueLegend', undefined, name);
+    if (name === 'Новичок') return tr('auto.profile.tierNovice', undefined, 'Новичок');
+    return name;
+  };
+
+  const A = Object.fromEntries(ACH_LIST.map((a) => [a.code, a])) as Record<string, { title: string; desc: string } | undefined>;
+  const achText: Record<string, { t: string; d: string }> = {
+    first_workout: { t: tr('ach.first_workout_t', undefined, A.first_workout?.title || 'Первые шаги'), d: tr('ach.first_workout_d', undefined, A.first_workout?.desc || '') },
+    reps_100: { t: tr('ach.reps_100_t', undefined, A.reps_100?.title || 'Сотня'), d: tr('ach.reps_100_d', undefined, A.reps_100?.desc || '') },
+    reps_1000: { t: tr('ach.reps_1000_t', undefined, A.reps_1000?.title || 'Тысяча силой'), d: tr('ach.reps_1000_d', undefined, A.reps_1000?.desc || '') },
+    reps_5000: { t: tr('ach.reps_5000_t', undefined, A.reps_5000?.title || 'Огурчик-машина'), d: tr('ach.reps_5000_d', undefined, A.reps_5000?.desc || '') },
+    streak_7: { t: tr('ach.streak_7_t', undefined, A.streak_7?.title || 'Упорный'), d: tr('ach.streak_7_d', undefined, A.streak_7?.desc || '') },
+    streak_14: { t: tr('ach.streak_14_t', undefined, A.streak_14?.title || 'Две недели силы'), d: tr('ach.streak_14_d', undefined, A.streak_14?.desc || '') },
+    streak_30: { t: tr('ach.streak_30_t', undefined, A.streak_30?.title || 'Месяц характера'), d: tr('ach.streak_30_d', undefined, A.streak_30?.desc || '') },
+    workouts_30: { t: tr('ach.workouts_30_t', undefined, A.workouts_30?.title || 'Железный характер'), d: tr('ach.workouts_30_d', undefined, A.workouts_30?.desc || '') },
+    wins_5: { t: tr('ach.wins_5_t', undefined, A.wins_5?.title || 'Соперник'), d: tr('ach.wins_5_d', undefined, A.wins_5?.desc || '') },
+    wins_20: { t: tr('ach.wins_20_t', undefined, A.wins_20?.title || 'Гроза дуэлей'), d: tr('ach.wins_20_d', undefined, A.wins_20?.desc || '') },
+    level_10: { t: tr('ach.level_10_t', undefined, A.level_10?.title || 'Десятый уровень'), d: tr('ach.level_10_d', undefined, A.level_10?.desc || '') },
+    league_win: { t: tr('ach.league_win_t', undefined, A.league_win?.title || 'Победитель лиги'), d: tr('ach.league_win_d', undefined, A.league_win?.desc || '') },
+    league_top3: { t: tr('ach.league_top3_t', undefined, A.league_top3?.title || 'Призёр лиги'), d: tr('ach.league_top3_d', undefined, A.league_top3?.desc || '') },
+    challenger: { t: tr('ach.challenger_t', undefined, A.challenger?.title || 'Вызов принят'), d: tr('ach.challenger_d', undefined, A.challenger?.desc || '') },
+  };
+
+  const calOptions = [
+    { id: 'c1', label: tr('auto.profile.calUpTo5', undefined, 'До 5 отжиманий'), hint: tr('home.calSoft'), push: 4, squat: 8, situp: 8 },
+    { id: 'c2', label: tr('auto.profile.cal5to10', undefined, '5–10'), hint: tr('home.calBase'), push: 7, squat: 12, situp: 12 },
+    { id: 'c3', label: tr('auto.profile.cal11to25', undefined, '11–25'), hint: tr('auto.profile.calHintConfident', undefined, 'уверенно'), push: 18, squat: 20, situp: 20 },
+    { id: 'c4', label: '25+', hint: tr('home.calPro'), push: 32, squat: 30, situp: 30 },
+  ];
 
   const switchTab = (next: Tab) => {
     if (next === tab) return;
@@ -147,7 +187,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
     haptic('light');
     try {
       const ok = await saveSettings(opts);
-      if (ok) pushToast('Настройки сохранены', 'good');
+      if (ok) pushToast(tr('auto.profile.settingsSaved', undefined, 'Настройки сохранены'), 'good');
     } finally {
       setBusy(null);
     }
@@ -164,7 +204,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
         setBaseSquat(String(sq));
         setBaseSitup(String(st));
         setCalSaved(label);
-        pushToast('Цели пересчитаны под твой уровень', 'good');
+        pushToast(tr('auto.profile.goalsRecalculated', undefined, 'Цели пересчитаны под твой уровень'), 'good');
       }
     } finally {
       setBusy(null);
@@ -204,7 +244,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
   const renderWorkoutRow = (w: (typeof recentWorkouts)[number]) => {
     let dateStr = w.created_at;
     try {
-      dateStr = new Date(w.created_at).toLocaleString('ru-RU', {
+      dateStr = new Date(w.created_at).toLocaleString(dateLocale, {
         day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
       });
     } catch {}
@@ -215,13 +255,13 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
             {w.exercise === 'push' ? '💪' : w.exercise === 'squat' ? '🦵' : '🔥'}
           </span>
           <div>
-            <div className="bold" style={{ fontSize: 14 }}>{exName(w.exercise)}</div>
+            <div className="bold" style={{ fontSize: 14 }}>{exName(w.exercise, tr)}</div>
             <div className="muted small">{dateStr}</div>
           </div>
         </div>
         <div style={{ textAlign: 'right' }}>
-          <div className="bold" style={{ color: '#4ade80' }}>{w.reps} повт.</div>
-          <div className="muted small">лучшая серия {w.best_set}</div>
+          <div className="bold" style={{ color: '#4ade80' }}>{tr('auto.profile.repsShort', { n: w.reps }, '{n} повт.')}</div>
+          <div className="muted small">{tr('auto.profile.bestSetLabel', { n: w.best_set }, 'лучшая серия {n}')}</div>
         </div>
       </div>
     );
@@ -230,15 +270,15 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
   return (
     <div className="page">
       <div className="row between mb12" style={{ padding: '0 2px' }}>
-        <div className="h1" style={{ fontSize: 21, wordBreak: 'break-word' }}>{profile.displayName || 'Профиль'}</div>
-        {profile.username && <span className="muted small">@{profile.username}</span>}
+        <div className="h1" style={{ fontSize: 21, wordBreak: 'break-word' }}>{profile.displayName || tr('nav.profile')}</div>
+        {profile.username && <span className="muted small" dir="ltr">@{profile.username}</span>}
       </div>
 
       <div className="seg">
         {([
-          ['character', 'Персонаж'],
-          ['progress', 'Прогресс'],
-          ['settings', 'Настройки'],
+          ['character', tr('profile.tabPersona')],
+          ['progress', tr('profile.tabProgress')],
+          ['settings', tr('profile.tabSettings')],
         ] as Array<[Tab, string]>).map(([id, label]) => (
           <button
             key={id}
@@ -256,9 +296,9 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
         <>
           <div className="card mt12 center">
             <Mascot size={120} mood="happy" />
-            <div className="bold" style={{ fontSize: 15 }}>«Каждый подход делает нас сильнее!»</div>
+            <div className="bold" style={{ fontSize: 15 }}>«{tr('profile.personaLine')}»</div>
             <div className="row between mt12 mb8">
-              <span className="chip chip-green">Уровень {profile.level || xp.level}</span>
+              <span className="chip chip-green">{tr('profile.levelChip', { n: profile.level || xp.level })}</span>
               <span className="muted small">{xp.intoLevel} / {xp.needed} XP · {xp.pct}%</span>
             </div>
             <div className="bar bar-blue"><i style={{ width: `${Math.min(100, Math.max(0, xp.pct))}%` }} /></div>
@@ -266,16 +306,16 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
             <div className="card mt12" style={{ padding: 12, background: 'rgba(250,204,21,0.08)', border: '1px solid rgba(250,204,21,0.25)' }}>
               <div className="row between" style={{ alignItems: 'center' }}>
                 <span className="chip chip-gold">💰 {profile.coins}</span>
-                <span className="small muted">Твои монеты</span>
+                <span className="small muted">{tr('profile.coinsTitle')}</span>
               </div>
               <div className="muted small mt8" style={{ textAlign: 'left' }}>
-                Монеты тратятся на заморозку серии на главной
+                {tr('profile.coinsNote')}
               </div>
             </div>
           </div>
 
           <div className="row between mt16 mb8" style={{ padding: '0 2px' }}>
-            <div className="h2">Достижения</div>
+            <div className="h2">{tr('profile.achievements')}</div>
             <span className="chip chip-green">{openAchCount} / {ACH_LIST.length}</span>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
@@ -292,15 +332,15 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
               >
                 <div className="row between mb8" style={{ alignItems: 'center' }}>
                   <span style={{ fontSize: 18 }}>{open ? '✅' : '🏅'}</span>
-                  <span className="chip chip-gold" style={{ fontSize: 11, padding: '3px 8px' }}>+{a.coins} монет</span>
+                  <span className="chip chip-gold" style={{ fontSize: 11, padding: '3px 8px' }}>{tr('profile.rewardCoins', { n: a.coins })}</span>
                 </div>
-                <div className="bold" style={{ fontSize: 13, lineHeight: 1.25 }}>{a.title}</div>
-                <div className="muted" style={{ fontSize: 11, lineHeight: 1.3, marginTop: 4, flex: 1 }}>{a.desc}</div>
+                <div className="bold" style={{ fontSize: 13, lineHeight: 1.25 }}>{achText[a.code]?.t || a.title}</div>
+                <div className="muted" style={{ fontSize: 11, lineHeight: 1.3, marginTop: 4, flex: 1 }}>{achText[a.code]?.d || a.desc}</div>
                 <div className={`bar mt8${open ? ' bar-gold' : ''}`} style={{ height: 6 }}>
                   <i style={{ width: `${p.pct}%` }} />
                 </div>
                 <div className="small muted mt8" style={{ fontSize: 11 }}>
-                  {open ? <b style={{ color: '#4ade80' }}>Получено ✓</b> : `${Math.min(p.cur, p.target)} / ${p.target}`}
+                  {open ? <b style={{ color: '#4ade80' }}>{tr('auto.profile.achDone', undefined, 'Получено ✓')}</b> : `${Math.min(p.cur, p.target)} / ${p.target}`}
                 </div>
               </div>
             ))}
@@ -312,32 +352,32 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
         <>
           <div className="card mt12">
             <div className="row between mb8">
-              <div className="h2">Серии активности</div>
+              <div className="h2">{tr('auto.profile.streaksTitle', undefined, 'Серии активности')}</div>
               <span style={{ fontSize: 20 }}>🔥</span>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
               <div className="card center" style={{ padding: 10, background: '#171d2d' }}>
                 <div className="h2" style={{ color: '#fb923c' }}>{profile.streakCurrent}</div>
-                <div className="muted small">текущая серия</div>
+                <div className="muted small">{tr('auto.profile.currentStreakShort', undefined, 'текущая серия')}</div>
               </div>
               <div className="card center" style={{ padding: 10, background: '#171d2d' }}>
                 <div className="h2" style={{ color: '#facc15' }}>{profile.streakBest}</div>
-                <div className="muted small">рекорд серии</div>
+                <div className="muted small">{tr('auto.profile.bestStreakShort', undefined, 'рекорд серии')}</div>
               </div>
               <div className="card center" style={{ padding: 10, background: '#171d2d' }}>
                 <div className="h2" style={{ color: '#4ade80' }}>{weekActiveDays}</div>
-                <div className="muted small">дней за неделю</div>
+                <div className="muted small">{tr('auto.profile.daysThisWeek', undefined, 'дней за неделю')}</div>
               </div>
             </div>
           </div>
 
           <div className="card mt12">
-            <div className="h2 mb8">Рекорды за один подход</div>
+            <div className="h2 mb8">{tr('auto.profile.recordsSetTitle', undefined, 'Рекорды за один подход')}</div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
               {[
-                { label: 'Отжимания', val: profile.pushBest, icon: '💪', color: '#4ade80' },
-                { label: 'Приседания', val: profile.squatBest, icon: '🦵', color: '#38bdf8' },
-                { label: 'Пресс', val: profile.situpBest, icon: '⚡', color: '#facc15' },
+                { label: tr('common.exPush'), val: profile.pushBest, icon: '💪', color: '#4ade80' },
+                { label: tr('common.exSquat'), val: profile.squatBest, icon: '🦵', color: '#38bdf8' },
+                { label: tr('common.exSitup'), val: profile.situpBest, icon: '⚡', color: '#facc15' },
               ].map((r) => (
                 <div key={r.label} className="card center" style={{ padding: 10, background: '#171d2d' }}>
                   <div style={{ fontSize: 20 }}>{r.icon}</div>
@@ -350,15 +390,15 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
 
           <div className="card mt12">
             <div className="row between mb12">
-              <div className="h2">Тренировки и бои</div>
-              <span className="chip chip-green">Винрейт {winrate}%</span>
+              <div className="h2">{tr('profile.statsTitle')}</div>
+              <span className="chip chip-green">{tr('profile.winRate')} {winrate}%</span>
             </div>
             <div className="grid2">
               {[
-                { label: 'Всего повторений', val: profile.totalReps },
-                { label: 'Тренировок', val: profile.workoutsCount },
-                { label: 'Побед', val: profile.wins },
-                { label: 'Поражений', val: profile.losses },
+                { label: tr('auto.profile.totalRepsShort', undefined, 'Всего повторений'), val: profile.totalReps },
+                { label: tr('profile.workoutsCount'), val: profile.workoutsCount },
+                { label: tr('profile.wins'), val: profile.wins },
+                { label: tr('profile.losses'), val: profile.losses },
               ].map((s) => (
                 <div key={s.label} className="card" style={{ padding: 10, background: '#171d2d' }}>
                   <div className="h2" style={{ fontSize: 20 }}>{s.val}</div>
@@ -366,20 +406,21 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
                 </div>
               ))}
             </div>
-            <div className="muted small mt8">Сыграно матчей: {profile.gamesPlayed}</div>
+            <div className="muted small mt8">{tr('auto.profile.gamesPlayedLine', { n: profile.gamesPlayed }, 'Сыграно матчей: {n}')}</div>
 
             <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', marginTop: 12, paddingTop: 12 }}>
               <div className="row between mb8">
-                <span className="bold small">Рейтинг ELO</span>
+                <span className="bold small">{tr('auto.profile.eloRating', undefined, 'Рейтинг ELO')}</span>
                 <span className="chip" style={{ color: tier.color || '#38bdf8', background: 'rgba(56,189,248,0.12)' }}>
-                  {tier.icon} {tier.name}
+                  {tier.icon} {tierName(tier.name)} · ELO
                 </span>
               </div>
+              <div className="muted mb8" style={{ fontSize: 12.5, lineHeight: 1.4 }}>{tr('common.leagueVsEloHint')}</div>
               <div className="seg">
                 {([
-                  ['push', 'Отжимания'],
-                  ['squat', 'Приседания'],
-                  ['situp', 'Пресс'],
+                  ['push', tr('common.exPush')],
+                  ['squat', tr('common.exSquat')],
+                  ['situp', tr('common.exSitup')],
                 ] as Array<[ExKey, string]>).map(([id, label]) => (
                   <button
                     key={id}
@@ -393,7 +434,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
                 ))}
               </div>
               <div className="row between mt8">
-                <span className="muted small">{exName(eloEx)}</span>
+                <span className="muted small">{exName(eloEx, tr)}</span>
                 <span className="h2" style={{ color: '#38bdf8', fontSize: 20 }}>{rating}</span>
               </div>
             </div>
@@ -401,11 +442,11 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
 
           <div className="card mt12">
             <div className="row between mb8">
-              <div className="h2">Последние тренировки</div>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => go('/train?ex=push&mode=free')}>+ Тренировка</button>
+              <div className="h2">{tr('profile.history')}</div>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => go('/train?ex=push&mode=free')}>{tr('auto.profile.addWorkout', undefined, '+ Тренировка')}</button>
             </div>
             {shownWorkouts.length === 0 ? (
-              <p className="muted small">Тренировок пока не было — самое время сделать первую!</p>
+              <p className="muted small">{tr('auto.profile.noWorkoutsYet', undefined, 'Тренировок пока не было — самое время сделать первую!')}</p>
             ) : (
               shownWorkouts.map(renderWorkoutRow)
             )}
@@ -415,7 +456,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
                 className="btn btn-dark btn-block btn-sm mt12"
                 onClick={() => { haptic('light'); setShowAllWorkouts((v) => !v); }}
               >
-                {showAllWorkouts ? 'Скрыть' : `Показать все (${Math.min(8, recentWorkouts.length)})`}
+                {showAllWorkouts ? tr('auto.profile.hideBtn', undefined, 'Скрыть') : tr('auto.profile.showAllN', { n: Math.min(8, recentWorkouts.length) }, 'Показать все ({n})')}
               </button>
             )}
           </div>
@@ -425,19 +466,46 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
       {tab === 'settings' && (
         <>
           <div className="card mt12">
+            <div className="h2">{tr('profile.langTitle')}</div>
+            <div className="small muted mt8">{tr('profile.langSub')}</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, marginTop: 12 }}>
+              {LANGUAGES.map((item) => {
+                const active = lang === item.code;
+                return (
+                  <button
+                    key={item.code}
+                    type="button"
+                    className="btn btn-dark"
+                    aria-pressed={active}
+                    style={active ? {
+                      border: '2px solid #22c55e',
+                      background: 'rgba(34,197,94,.16)',
+                      color: '#4ade80',
+                      fontWeight: 700,
+                    } : undefined}
+                    onClick={() => { setLang(item.code); haptic('light'); }}
+                  >
+                    {item.native}{active ? ' ✓' : ''}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="card mt12">
             <div className="row between">
-              <div className="h2">Уведомления</div>
+              <div className="h2">{tr('profile.notifications')}</div>
               <Toggle
                 checked={Boolean(profile.pushEnabled)}
                 disabled={busy === 'pushEnabled'}
-                label="Напоминания о тренировках"
+                label={tr('profile.remindOn')}
                 onChange={() => { void doSaveSettings('pushEnabled', { pushEnabled: !profile.pushEnabled }); }}
               />
             </div>
-            <div className="muted small mt8">Напоминания присылает бот в личку, чтобы твоя серия не прерывалась.</div>
+            <div className="muted small mt8">{tr('auto.profile.notifBotDesc', undefined, 'Напоминания присылает бот в личку, чтобы твоя серия не прерывалась.')}</div>
 
             <div className="mt12">
-              <label className="small muted" htmlFor="push-hour-select">Во сколько присылать напоминание</label>
+              <label className="small muted" htmlFor="push-hour-select">{tr('auto.profile.notifHourLabel', undefined, 'Во сколько присылать напоминание')}</label>
               <select
                 id="push-hour-select"
                 className="select mt8"
@@ -454,7 +522,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
 
             <div className="list-row mt12" style={{ paddingTop: 12 }}>
               <div className="row between" style={{ width: '100%' }}>
-                <span className="small muted">Пояс: <b style={{ color: '#e2e8f0' }}>{profile.timezone || 'не задан'}</b></span>
+                <span className="small muted">{tr('auto.profile.tzPrefix', undefined, 'Пояс:')} <b style={{ color: '#e2e8f0' }}>{profile.timezone || tr('auto.profile.tzNotSet', undefined, 'не задан')}</b></span>
                 {devTz && (
                   <button
                     type="button"
@@ -462,7 +530,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
                     disabled={busy === 'tz' || devTz === profile.timezone}
                     onClick={() => { void doSaveSettings('tz', { tz: devTz }); }}
                   >
-                    {busy === 'tz' ? 'Сохраняем…' : 'Мой текущий пояс'}
+                    {busy === 'tz' ? tr('common.saving') : tr('profile.myTzBtn')}
                   </button>
                 )}
               </div>
@@ -471,44 +539,44 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
             {!profile.botStarted ? (
               <div className="card mt12" style={{ background: 'rgba(56,189,248,0.1)', border: '1px solid rgba(56,189,248,0.3)', padding: 12 }}>
                 <div className="small" style={{ lineHeight: 1.45 }}>
-                  Открой бота и нажми Start — иначе Telegram не разрешает боту писать первым.
+                  {tr('auto.profile.botStartHint', undefined, 'Открой бота и нажми Start — иначе Telegram не разрешает боту писать первым.')}
                 </div>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm mt12"
                   onClick={() => openTelegramLink('https://t.me/pushupbattleapp_bot')}
                 >
-                  Открыть бота, чтобы получать напоминания
+                  {tr('profile.openBot')}
                 </button>
               </div>
             ) : (
-              <div className="small bold mt12" style={{ color: '#4ade80' }}>✅ Бот подключён и присылает уведомления</div>
+              <div className="small bold mt12" style={{ color: '#4ade80' }}>{tr('auto.profile.botConnected', undefined, '✅ Бот подключён и присылает уведомления')}</div>
             )}
           </div>
 
           <div className="card mt12">
             <div className="row between">
               <div className="col">
-                <div className="h2">Звук и голос</div>
-                <div className="muted small mt8">Голосовые подсказки и звук отсчёта во время тренировки.</div>
+                <div className="h2">{tr('profile.soundTitle')}</div>
+                <div className="muted small mt8">{tr('auto.profile.soundSubShort', undefined, 'Голосовые подсказки и звук отсчёта во время тренировки.')}</div>
               </div>
               <Toggle
                 checked={soundOn}
-                label="Звук и голосовые подсказки"
+                label={tr('auto.profile.soundToggleLabel', undefined, 'Звук и голосовые подсказки')}
                 onChange={toggleSound}
               />
             </div>
           </div>
 
           <div className="card mt12">
-            <div className="h2">Калибровка целей</div>
+            <div className="h2">{tr('profile.calTitle')}</div>
             <p className="muted small mt8" style={{ lineHeight: 1.45 }}>
-              Подскажи, сколько примерно делаешь за подход — Огурчик подберёт посильную цель дня.
+              {tr('auto.profile.calSubDot', undefined, 'Подскажи, сколько примерно делаешь за подход — Огурчик подберёт посильную цель дня.')}
             </p>
             <div className="grid2 mt12">
-              {CAL_OPTIONS.map((o) => (
+              {calOptions.map((o) => (
                 <button
-                  key={o.label}
+                  key={o.id}
                   type="button"
                   className="btn btn-dark"
                   style={{ padding: '12px 8px', minHeight: 62, flexDirection: 'column', gap: 3 }}
@@ -520,16 +588,16 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
                 </button>
               ))}
             </div>
-            {busy === 'cal' && <div className="muted small mt8">Сохраняем и пересчитываем цели…</div>}
+            {busy === 'cal' && <div className="muted small mt8">{tr('auto.profile.calBusy', undefined, 'Сохраняем и пересчитываем цели…')}</div>}
             {calSaved && busy !== 'cal' && (
-              <div className="mt8"><span className="chip chip-green">Сохранено ✓ {calSaved}</span></div>
+              <div className="mt8"><span className="chip chip-green">{tr('profile.calSaved')} {calSaved}</span></div>
             )}
 
             <details className="mt12">
-              <summary className="small muted" style={{ cursor: 'pointer' }}>Точные значения вручную</summary>
+              <summary className="small muted" style={{ cursor: 'pointer' }}>{tr('profile.calManual')}</summary>
               <div className="mt12" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
                 <div>
-                  <label className="small muted" htmlFor="cal-push">Отжимания</label>
+                  <label className="small muted" htmlFor="cal-push">{tr('common.exPush')}</label>
                   <input
                     id="cal-push"
                     type="number"
@@ -543,7 +611,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
                   />
                 </div>
                 <div>
-                  <label className="small muted" htmlFor="cal-squat">Приседания</label>
+                  <label className="small muted" htmlFor="cal-squat">{tr('common.exSquat')}</label>
                   <input
                     id="cal-squat"
                     type="number"
@@ -557,7 +625,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
                   />
                 </div>
                 <div>
-                  <label className="small muted" htmlFor="cal-situp">Пресс</label>
+                  <label className="small muted" htmlFor="cal-situp">{tr('common.exSitup')}</label>
                   <input
                     id="cal-situp"
                     type="number"
@@ -577,7 +645,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
                 disabled={busy === 'cal'}
                 onClick={() => { void handleCalibrateSave(); }}
               >
-                {busy === 'cal' ? 'Пересчитываем…' : 'Сохранить точные значения'}
+                {busy === 'cal' ? tr('auto.profile.calRecalculating', undefined, 'Пересчитываем…') : tr('auto.profile.calSaveExact', undefined, 'Сохранить точные значения')}
               </button>
             </details>
           </div>
@@ -589,7 +657,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
               style={{ width: '100%', background: 'none', border: 0, color: 'inherit', cursor: 'pointer', textAlign: 'left' }}
               onClick={() => go('/privacy')}
             >
-              <span className="bold small">Политика конфиденциальности</span>
+              <span className="bold small">{tr('profile.privacyPolicy')}</span>
               <span className="muted">›</span>
             </button>
             <button
@@ -598,11 +666,11 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
               style={{ width: '100%', background: 'none', border: 0, color: 'inherit', cursor: 'pointer', textAlign: 'left' }}
               onClick={() => go('/terms')}
             >
-              <span className="bold small">Условия использования</span>
+              <span className="bold small">{tr('profile.terms')}</span>
               <span className="muted">›</span>
             </button>
             <p className="muted small" style={{ margin: '10px 0 6px', lineHeight: 1.4 }}>
-              Камера считает повторения на телефоне, видео никуда не отправляется
+              {tr('profile.privacyNote')}
             </p>
           </div>
         </>

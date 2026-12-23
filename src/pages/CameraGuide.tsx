@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { useI18n } from '../lib/i18n';
 
 interface CameraGuideProps {
   ex: 'push' | 'squat' | 'situp';
@@ -30,25 +31,30 @@ function PhoneFlat({ x, y, angle = -14 }: { x: number; y: number; angle?: number
 }
 
 function DistanceArrow({ x1, x2, y }: { x1: number; x2: number; y: number }) {
+  const { t: tr } = useI18n();
+  const label = tr('auto.guide.distUnit', undefined, '1.5–2 м');
   const mid = (x1 + x2) / 2;
+  const boxW = Math.max(54, label.length * 7.4 + 16);
   return (
     <g>
       <line x1={x1} y1={y} x2={x2} y2={y} stroke="#94a3b8" strokeWidth={1.5} />
       <path d={`M${x1} ${y} L${x1 + 6} ${y - 3.5} M${x1} ${y} L${x1 + 6} ${y + 3.5}`} fill="none" stroke="#94a3b8" strokeWidth={1.5} strokeLinecap="round" />
       <path d={`M${x2} ${y} L${x2 - 6} ${y - 3.5} M${x2} ${y} L${x2 - 6} ${y + 3.5}`} fill="none" stroke="#94a3b8" strokeWidth={1.5} strokeLinecap="round" />
-      <rect x={mid - 27} y={y - 10} width={54} height={20} rx={10} fill="#0f172a" stroke="#334155" strokeWidth={1} />
-      <text x={mid} y={y + 4} textAnchor="middle" fontSize={11} fontWeight={800} fill="#e2e8f0">1.5–2 м</text>
+      <rect x={mid - boxW / 2} y={y - 10} width={boxW} height={20} rx={10} fill="#0f172a" stroke="#334155" strokeWidth={1} />
+      <text x={mid} y={y + 4} textAnchor="middle" fontSize={11} fontWeight={800} fill="#e2e8f0">{label}</text>
     </g>
   );
 }
 
 function ZoneTag({ cx, y, text }: { cx: number; y: number; text: string }) {
-  const w = text.length * 6.4 + 26;
+  const units = Array.from(text).reduce((acc, ch) => acc + (ch.charCodeAt(0) > 0x2e80 ? 1.6 : 1), 0);
+  const w = Math.max(120, units * 7.2 + 26);
+  const left = Math.max(8, Math.min(352 - w, cx - w / 2));
   return (
-    <g transform={`translate(${cx - w / 2} ${y})`}>
+    <g transform={`translate(${left} ${y})`}>
       <rect x={0} y={0} width={w} height={21} rx={10.5} fill="rgba(34,197,94,.18)" stroke="rgba(74,222,128,.5)" strokeWidth={1} />
       <circle cx={11} cy={10.5} r={3} fill="#4ade80" />
-      <text x={19} y={14.5} fontSize={11} fontWeight={700} fill="#bbf7d0">{text}</text>
+      <text x={19} y={14.5} fontSize={10.8} fontWeight={700} fill="#bbf7d0">{text}</text>
     </g>
   );
 }
@@ -79,16 +85,17 @@ function Head({ cx, cy, lookLeft = true }: { cx: number; cy: number; lookLeft?: 
 }
 
 export function CameraGuide({ ex, viewMode = 'auto', compact = false }: CameraGuideProps) {
+  const { t: tr } = useI18n();
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
   const isFrontPush = ex === 'push' && viewMode === 'front';
 
   const caption = isFrontPush
-    ? 'Телефон перед головой · в кадре плечи и руки (ноги не нужны)'
+    ? tr('guide.capFront')
     : ex === 'push'
-      ? 'Телефон на полу сбоку · видны плечи, локти и бёдра (стопы можно не вмещать)'
+      ? tr('guide.capSide')
       : ex === 'squat'
-        ? 'Телефон сбоку на уровне коленей · видны бёдра и колени (стопы и руки не важны)'
-        : 'Телефон сбоку невысоко · видны плечи и бёдра (колени и стопы не нужны)';
+        ? tr('guide.capSquat')
+        : tr('guide.capSitup');
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', justifyContent: 'center' }}>
@@ -96,7 +103,7 @@ export function CameraGuide({ ex, viewMode = 'auto', compact = false }: CameraGu
         viewBox="0 0 360 168"
         role="img"
         aria-label={caption}
-        style={{ width: '100%', flex: '1 1 auto', minHeight: 0, display: 'block' }}
+        style={{ width: '100%', flex: '1 1 auto', minHeight: 0, display: 'block', direction: 'ltr' }}
       >
         <defs>
           <linearGradient id={`bg-${uid}`} x1="0" y1="0" x2="0" y2="1">
@@ -146,7 +153,7 @@ export function CameraGuide({ ex, viewMode = 'auto', compact = false }: CameraGu
 
             <PhoneFlat x={30} y={112} angle={-12} />
             <DistanceArrow x1={50} x2={112} y={150} />
-            <ZoneTag cx={164} y={34} text="В кадре: плечи и руки" />
+            <ZoneTag cx={164} y={34} text={tr('guide.tagArms')} />
           </g>
         )}
 
@@ -183,7 +190,7 @@ export function CameraGuide({ ex, viewMode = 'auto', compact = false }: CameraGu
 
             <PhoneStanding x={42} y={120} />
             <DistanceArrow x1={56} x2={118} y={158} />
-            <ZoneTag cx={175} y={31} text="В кадре: плечи, локти, бёдра" />
+            <ZoneTag cx={175} y={31} text={tr('guide.tagPushSide')} />
           </g>
         )}
 
@@ -225,7 +232,7 @@ export function CameraGuide({ ex, viewMode = 'auto', compact = false }: CameraGu
 
             <PhoneStanding x={48} y={86} />
             <DistanceArrow x1={70} x2={164} y={159} />
-            <ZoneTag cx={266} y={24} text="В кадре: бёдра и колени" />
+            <ZoneTag cx={266} y={24} text={tr('guide.tagKnees')} />
           </g>
         )}
 
@@ -262,7 +269,7 @@ export function CameraGuide({ ex, viewMode = 'auto', compact = false }: CameraGu
 
             <PhoneStanding x={44} y={120} angle={-6} />
             <DistanceArrow x1={58} x2={126} y={159} />
-            <ZoneTag cx={182} y={28} text="В кадре: плечи и бёдра" />
+            <ZoneTag cx={182} y={28} text={tr('guide.tagShouldersHips')} />
           </g>
         )}
       </svg>

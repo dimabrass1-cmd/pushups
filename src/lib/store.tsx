@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { apiCall } from './api';
 import { getStartParam, haptic, isTelegram } from './telegram';
 import { pickLine } from '../game/mascotLines.mjs';
+import { getLang, translate } from './i18n';
 import type {
   ChallengeInfo, Celebration, LeagueData, MascotMood, Profile, Quest,
   ToastMsg, UnlockedAch, WorkoutRec, WorkoutResult,
@@ -119,6 +120,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const initialStartParamRef = useRef<string | null>(null);
   if (initialStartParamRef.current === null) initialStartParamRef.current = getStartParam();
 
+  useEffect(() => {
+    const onLang = () => { setMascotLine(null); setMascotMood('idle'); };
+    window.addEventListener('pb-lang-change', onLang);
+    return () => window.removeEventListener('pb-lang-change', onLang);
+  }, []);
+
   const dismissToast = useCallback((id: number) => {
     setToasts((t) => t.filter((x) => x.id !== id));
   }, []);
@@ -130,7 +137,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [dismissToast]);
 
   const mascotSay = useCallback((event: string, ctx: Record<string, unknown> = {}) => {
-    const line = pickLine(event, ctx) as string;
+    const lang = getLang();
+    let line: string;
+    if (lang !== 'ru') {
+      const keyMap: Record<string, string> = {
+        first_launch: 'ml.greet', goal_done: 'ml.goalDone', quest_claim: 'ml.goalDone', pr: 'ml.record',
+        win: 'ml.win', league_promoted: 'ml.win', lose: 'ml.lose', league_demoted: 'ml.lose',
+        streak_7: 'ml.streak', streak_14: 'ml.streak', streak_30: 'ml.streak', streak_risk: 'ml.streak', freeze_saved: 'ml.streak',
+        chest_open: 'ml.chest', chest_ready: 'ml.chest', level_up: 'ml.levelUp', achievement: 'ml.levelUp',
+        challenge_sent: 'ml.challenge', challenge_incoming: 'ml.challenge',
+        recovery_day: 'ml.rest', rest: 'ml.rest', calibrated: 'ml.rest',
+      };
+      line = translate(keyMap[event] || 'ml.default');
+    } else {
+      line = pickLine(event, ctx) as string;
+    }
     setMascotLine(line);
     const moodMap: Record<string, MascotMood> = {
       win: 'happy', pr: 'hype', goal_done: 'happy', level_up: 'hype', chest_open: 'happy', streak_7: 'hype', streak_14: 'hype', streak_30: 'hype',
@@ -213,7 +234,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const r = await fn();
       if (!r || r.ok === false) {
         const code = r?.error || 'network';
-        pushToast(ERR_RU[code] || 'Не получилось — проверь соединение и попробуй ещё раз', 'warn');
+        pushToast(code === 'network' ? translate('common.networkError') : (ERR_RU[code] || translate('common.networkError')), 'warn');
         return r || { ok: false };
       }
       applyProfile(r.profile);
@@ -223,7 +244,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (r.weekChestClaimed !== undefined) setWeekChestClaimed(Boolean(r.weekChestClaimed));
       return r;
     } catch {
-      pushToast('Нет связи с сервером. Проверь интернет и попробуй снова', 'warn');
+      pushToast(translate('common.networkError'), 'warn');
       return { ok: false };
     }
   }, [applyProfile, pushToast]);
