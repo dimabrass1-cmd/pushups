@@ -195,8 +195,8 @@ export function DuelPage({ go }: { go: (to: string) => void }) {
       : (profile?.eloSitup ?? 1000);
   const tier = eloTier(eloForEx);
 
-  const invLink = invCode ? `${BOT_BASE}?startapp=room_${invCode}` : '';
-  const createdLink = createdCh ? `${BOT_BASE}?startapp=${createdCh.code}` : '';
+  const invLink = invCode ? `${BOT_BASE}?startapp=room_${invCode}&mode=fullscreen` : '';
+  const createdLink = createdCh ? `${BOT_BASE}?startapp=${createdCh.code}&mode=fullscreen` : '';
 
   const handleInviteFriend = (fresh = false) => {
     haptic('medium');
@@ -205,7 +205,7 @@ export function DuelPage({ go }: { go: (to: string) => void }) {
       setInvCode(roomCode);
       setCopiedKey(null);
     }
-    const link = `${BOT_BASE}?startapp=room_${roomCode}`;
+    const link = `${BOT_BASE}?startapp=room_${roomCode}&mode=fullscreen`;
     shareUrl(link, tr('auto.duel.shareInviteText', undefined, 'Сыграем на 60 секунд в Pushup Battle? Камера посчитает честные повторения — кто больше? Заходи по ссылке:'));
   };
 
@@ -238,7 +238,7 @@ export function DuelPage({ go }: { go: (to: string) => void }) {
   };
 
   const shareChallenge = (c: ChallengeInfo) => {
-    const link = `${BOT_BASE}?startapp=${c.code}`;
+    const link = `${BOT_BASE}?startapp=${c.code}&mode=fullscreen`;
     shareUrl(link, tr('auto.duel.shareChallengeText', { ex: exName(c.exercise, tr).toLowerCase(), n: c.creatorReps }, 'Лови мой вызов: {ex}, результат {n} повторений! Сможешь сделать больше?'));
   };
 

@@ -4,7 +4,7 @@ import { useI18n } from '../lib/i18n';
 import { useStore } from '../lib/store';
 import { haptic, openInvoice, openTelegramLink } from '../lib/telegram';
 
-const BOT_LINK = 'https://t.me/pushupbattleapp_bot/pushupbattle';
+const BOT_LINK = 'https://t.me/pushupbattleapp_bot/pushupbattle?mode=fullscreen';
 
 type BuyStage = 'idle' | 'creating' | 'checking';
 

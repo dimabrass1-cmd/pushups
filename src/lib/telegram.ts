@@ -16,10 +16,66 @@ function syncTelegramInsets() {
   } catch {}
 }
 
+const FS_RELAUNCH_TS_KEY = 'pb_fs_relaunch_ts';
+const FS_HANDOFF_KEY = 'pb_fs_handoff';
+
+function consumeFullscreenHandoff() {
+  try {
+    const raw = localStorage.getItem(FS_HANDOFF_KEY);
+    if (!raw) return;
+    localStorage.removeItem(FS_HANDOFF_KEY);
+    const data = JSON.parse(raw);
+    if (!data || Date.now() - Number(data.ts || 0) > 20000) return;
+    if (typeof data.sp === 'string' && data.sp) {
+      sessionStorage.setItem('pb_start_param', data.sp);
+    }
+    if (typeof data.hash === 'string' && data.hash.startsWith('#/') && data.hash !== location.hash) {
+      history.replaceState(null, '', location.pathname + (location.search || '') + data.hash);
+    }
+  } catch {}
+}
+
+function relaunchToNativeFullscreen(tg: any) {
+  try {
+    if (!tg || !tg.initData || tg.isFullscreen || typeof tg.openTelegramLink !== 'function') return;
+    const last = Number(localStorage.getItem(FS_RELAUNCH_TS_KEY) || '0');
+    if (Date.now() - last < 20000) return;
+    localStorage.setItem(FS_RELAUNCH_TS_KEY, String(Date.now()));
+
+    let sp = '';
+    try { sp = tg.initDataUnsafe?.start_param || ''; } catch {}
+    if (!sp) {
+      try { sp = new URLSearchParams(location.search).get('startapp') || sessionStorage.getItem('pb_start_param') || ''; } catch {}
+    }
+
+    localStorage.setItem(FS_HANDOFF_KEY, JSON.stringify({
+      hash: location.hash && location.hash.startsWith('#/') ? location.hash : '',
+      sp,
+      ts: Date.now(),
+    }));
+
+    const url = sp
+      ? `https://t.me/pushupbattleapp_bot?startapp=${encodeURIComponent(sp)}&mode=fullscreen`
+      : 'https://t.me/pushupbattleapp_bot?startapp=&mode=fullscreen';
+
+    tg.onEvent?.('deactivated', () => {
+      setTimeout(() => {
+        try { tg.close(); } catch {}
+      }, 600);
+    });
+
+    tg.openTelegramLink(url);
+    setTimeout(() => {
+      try { if (!tg.isFullscreen) tg.close(); } catch {}
+    }, 3500);
+  } catch {}
+}
+
 export function initTelegram() {
   const tg = getTg();
   if (!tg) return;
   try {
+    consumeFullscreenHandoff();
     tg.ready();
     tg.expand();
     tg.setHeaderColor?.('#141826');
@@ -38,6 +94,8 @@ export function initTelegram() {
     let fullscreenUnsupported = false;
     let tapAttempts = 0;
     const canRequestFs = typeof tg.requestFullscreen === 'function';
+    const platform = String(tg.platform || '').toLowerCase();
+    const isDesktopClient = platform === 'tdesktop' || platform === 'macos' || platform === 'linux';
     const tryFullscreen = () => {
       if (!canRequestFs || fullscreenUnsupported || tg.isFullscreen) return;
       try { tg.requestFullscreen(); } catch {}
@@ -46,8 +104,16 @@ export function initTelegram() {
     if (canRequestFs) {
       tg.onEvent?.('fullscreenFailed', (e: any) => {
         if (e?.error === 'UNSUPPORTED') fullscreenUnsupported = true;
+        else if (e?.error && e.error !== 'ALREADY_FULLSCREEN' && tg.initData) {
+          relaunchToNativeFullscreen(tg);
+        }
       });
       setTimeout(tryFullscreen, 50);
+      if (isDesktopClient && !tg.isFullscreen) {
+        setTimeout(() => {
+          if (!tg.isFullscreen && !fullscreenUnsupported) relaunchToNativeFullscreen(tg);
+        }, 700);
+      }
       const onTap = () => {
         if (fullscreenUnsupported || tg.isFullscreen) {
           window.removeEventListener('pointerdown', onTap);

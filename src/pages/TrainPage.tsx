@@ -2071,7 +2071,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
   const connDotColor = connState === 'connected' ? '#22c55e' : connState === 'waiting' || connState === 'connecting' || connState === 'creating' ? '#fbbf24' : connState === 'idle' ? '#64748b' : '#94a3b8';
   const targetReps = challenge?.creatorReps ?? 0;
-  const inviteLink = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=room_${roomCode}`;
+  const inviteLink = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=room_${roomCode}&mode=fullscreen`;
 
   const finalMascot = useMemo(() => {
     if (!summary) return { mood: 'hype' as const, line: tr('auto.train.mGo', undefined, 'Погнали считать!') };
@@ -2691,14 +2691,14 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                         <>
                           <div className="bold small mb8">{tr('auto.train.challengeLinkReady', undefined, 'Ссылка на вызов готова:')}</div>
                           <div className="small" style={{ wordBreak: 'break-all', userSelect: 'all', color: '#7dd3fc', background: '#0f172a', padding: 10, borderRadius: 12 }}>
-                            https://t.me/pushupbattleapp_bot/pushupbattle?startapp={createdChallenge.code}
+                            https://t.me/pushupbattleapp_bot/pushupbattle?startapp={createdChallenge.code}&amp;mode=fullscreen
                           </div>
                           <div className="row mt8" style={{ gap: 8 }}>
                             <button
                               className="btn btn-primary btn-sm"
                               style={{ flex: 1 }}
                               onClick={() => {
-                                const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}`;
+                                const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}&mode=fullscreen`;
                                 shareUrl(link, tr('auto.train.shareChallengeText', { n: summary.reps, ex: exNameOf(ex, true).toLowerCase() }, 'Я сделал {n} {ex} с камерой в Pushup Battle! Сможешь больше? Проверь на камере!'));
                               }}
                             >{tr('auto.train.sendToTelegram', undefined, 'Отправить в Telegram')}</button>
@@ -2706,7 +2706,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                               className="btn btn-outline btn-sm"
                               style={{ flex: 1 }}
                               onClick={async () => {
-                                const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}`;
+                                const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}&mode=fullscreen`;
                                 const ok = await copyText(link);
                                 if (ok) { setCopied(true); setTimeout(() => setCopied(false), 2200); }
                               }}
