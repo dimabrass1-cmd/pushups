@@ -35,12 +35,34 @@ function consumeFullscreenHandoff() {
   } catch {}
 }
 
+function setFsDebug(text: string) {
+  try {
+    let el = document.getElementById('pb-fs-debug') as HTMLDivElement | null;
+    if (!text) { el?.remove(); return; }
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'pb-fs-debug';
+      el.style.cssText = 'position:fixed;left:4px;bottom:76px;z-index:9999;font:11px monospace;color:#0f0;background:rgba(0,0,0,.7);padding:2px 5px;border-radius:4px;pointer-events:none';
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+  } catch {}
+}
+
 function relaunchToNativeFullscreen(tg: any) {
   try {
-    if (!tg || !tg.initData || tg.isFullscreen || typeof tg.openTelegramLink !== 'function') return;
-    const last = Number(localStorage.getItem(FS_RELAUNCH_TS_KEY) || '0');
-    if (Date.now() - last < 20000) return;
-    localStorage.setItem(FS_RELAUNCH_TS_KEY, String(Date.now()));
+    if (!tg || !tg.initData || tg.isFullscreen || typeof tg.openTelegramLink !== 'function') {
+      setFsDebug(`rel-skip init=${!!tg?.initData} fs=${tg?.isFullscreen} open=${typeof tg?.openTelegramLink}`);
+      return;
+    }
+    try {
+      const last = Number(localStorage.getItem(FS_RELAUNCH_TS_KEY) || '0');
+      if (Date.now() - last < 20000) {
+        setFsDebug('rel-skip recent ts');
+        return;
+      }
+      localStorage.setItem(FS_RELAUNCH_TS_KEY, String(Date.now()));
+    } catch {}
 
     let sp = '';
     try { sp = tg.initDataUnsafe?.start_param || ''; } catch {}
@@ -48,27 +70,29 @@ function relaunchToNativeFullscreen(tg: any) {
       try { sp = new URLSearchParams(location.search).get('startapp') || sessionStorage.getItem('pb_start_param') || ''; } catch {}
     }
 
-    localStorage.setItem(FS_HANDOFF_KEY, JSON.stringify({
-      hash: location.hash && location.hash.startsWith('#/') ? location.hash : '',
-      sp,
-      ts: Date.now(),
-    }));
+    try {
+      localStorage.setItem(FS_HANDOFF_KEY, JSON.stringify({
+        hash: location.hash && location.hash.startsWith('#/') ? location.hash : '',
+        sp,
+        ts: Date.now(),
+      }));
+    } catch {}
 
     const url = sp
       ? `https://t.me/pushupbattleapp_bot?startapp=${encodeURIComponent(sp)}&mode=fullscreen`
       : 'https://t.me/pushupbattleapp_bot?startapp=&mode=fullscreen';
 
-    tg.onEvent?.('deactivated', () => {
-      setTimeout(() => {
-        try { tg.close(); } catch {}
-      }, 600);
-    });
+    setFsDebug(`rel-call sp=${sp.slice(0, 12)}`);
 
-    tg.openTelegramLink(url);
+    try { tg.onEvent?.('deactivated', () => { setTimeout(() => { try { tg.close(); } catch {} }, 600); }); } catch {}
+
+    try { tg.openTelegramLink(url); setFsDebug('rel-open-called'); } catch (err: any) { setFsDebug('rel-err ' + String(err?.message || err).slice(0, 40)); }
     setTimeout(() => {
       try { if (!tg.isFullscreen) tg.close(); } catch {}
     }, 3500);
-  } catch {}
+  } catch (err: any) {
+    setFsDebug('rel-outer-err ' + String(err?.message || err).slice(0, 40));
+  }
 }
 
 export function initTelegram() {
@@ -101,18 +125,22 @@ export function initTelegram() {
       try { tg.requestFullscreen(); } catch {}
     };
 
+    setFsDebug(`init plat=${platform} canFs=${canRequestFs} fs=${tg.isFullscreen} init=${!!tg.initData}`);
+
     if (canRequestFs) {
       tg.onEvent?.('fullscreenFailed', (e: any) => {
         if (e?.error === 'UNSUPPORTED') fullscreenUnsupported = true;
-        else if (e?.error && e.error !== 'ALREADY_FULLSCREEN' && tg.initData) {
+        setFsDebug(`fs-fail ${e?.error || 'unknown'} plat=${platform} fs=${tg.isFullscreen}`);
+        if (e?.error && e.error !== 'ALREADY_FULLSCREEN' && tg.initData) {
           relaunchToNativeFullscreen(tg);
         }
       });
       setTimeout(tryFullscreen, 50);
-      if (isDesktopClient && !tg.isFullscreen) {
+      if (isDesktopClient) {
+        setFsDebug(`desk-init plat=${platform} fs=${tg.isFullscreen} init=${!!tg.initData}`);
         setTimeout(() => {
-          if (!tg.isFullscreen && !fullscreenUnsupported) relaunchToNativeFullscreen(tg);
-        }, 700);
+          if (!tg.isFullscreen) relaunchToNativeFullscreen(tg);
+        }, 900);
       }
       const onTap = () => {
         if (fullscreenUnsupported || tg.isFullscreen) {
