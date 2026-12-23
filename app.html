@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#141826" />
+  <title>Pushup Battle</title>
+  <meta name="description" content="Pushup Battle — отжимания с камерой, дуэли с друзьями и твой персонаж Огурчик." />
+  <meta property="og:title" content="Pushup Battle" />
+  <meta property="og:description" content="Сделай цель на сегодня, подними серию и побей друзей! Камера считает каждое повторение." />
+  <link rel="icon" type="image/png" href="./icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800;900&family=Rubik:wght@700;800;900&display=swap" rel="stylesheet" />
+  <script>
+    (function () {
+      try {
+        var rawHash = location.hash || '';
+        var savedInit = sessionStorage.getItem('pb_tg_initdata') || '';
+        if (rawHash.indexOf('tgWebAppData=') !== -1) {
+          var parts = rawHash.slice(1).split('&');
+          var routeTokens = [];
+          for (var i = 0; i < parts.length; i++) {
+            var p = parts[i];
+            if (p.indexOf('tgWebAppData=') === 0) {
+              var v = p.slice('tgWebAppData='.length);
+              try { v = decodeURIComponent(v); } catch (e) {}
+              sessionStorage.setItem('pb_tg_initdata', v);
+              savedInit = v;
+            } else if (p.indexOf('tgWebAppStartParam=') === 0) {
+              var sp = p.slice('tgWebAppStartParam='.length);
+              try { sp = decodeURIComponent(sp); } catch (e) {}
+              sessionStorage.setItem('pb_start_param', sp);
+            } else if (p.indexOf('tgWebApp') === 0) {
+              // other telegram params, drop from route hash
+            } else if (p) {
+              routeTokens.push(p);
+            }
+          }
+          var cleanHash = routeTokens.length ? '#' + routeTokens.join('&') : '';
+          if (!cleanHash || cleanHash === '#') cleanHash = sessionStorage.getItem('pb_route_hash') || '#/';
+          history.replaceState(null, '', location.pathname + location.search + cleanHash);
+        } else if (savedInit && rawHash && rawHash.indexOf('#/') !== 0) {
+          var sh = sessionStorage.getItem('pb_route_hash') || '#/';
+          history.replaceState(null, '', location.pathname + location.search + sh);
+        }
+        var spSearch = new URLSearchParams(location.search).get('startapp');
+        if (spSearch) sessionStorage.setItem('pb_start_param', spSearch);
+      } catch (e) {}
+    })();
+  </script>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

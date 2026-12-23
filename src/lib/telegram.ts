@@ -1,0 +1,134 @@
+export function getTg(): any {
+  return (window as any).Telegram?.WebApp || null;
+}
+
+export function initTelegram() {
+  const tg = getTg();
+  if (!tg) return;
+  try {
+    tg.ready();
+    tg.expand();
+    tg.setHeaderColor?.('#141826');
+    tg.setBackgroundColor?.('#141826');
+    tg.disableVerticalSwiping?.();
+    if (tg.initData) {
+      try { sessionStorage.setItem('pb_tg_initdata', tg.initData); } catch {}
+    }
+  } catch {}
+}
+
+export function getInitData(): string {
+  const tg = getTg();
+  try {
+    if (tg?.initData) {
+      sessionStorage.setItem('pb_tg_initdata', tg.initData);
+      return String(tg.initData);
+    }
+  } catch {}
+  try { return sessionStorage.getItem('pb_tg_initdata') || ''; } catch { return ''; }
+}
+
+function isConsumed(sp: string): boolean {
+  try { return sessionStorage.getItem('pb_start_consumed') === sp; } catch { return false; }
+}
+
+export function getStartParam(): string {
+  const tg = getTg();
+  let sp = '';
+  try {
+    const raw = tg?.initDataUnsafe?.start_param;
+    if (raw && typeof raw === 'string') sp = raw;
+  } catch {}
+  if (!sp) {
+    try { sp = new URLSearchParams(location.search).get('startapp') || ''; } catch {}
+  }
+  if (!sp) {
+    try { sp = sessionStorage.getItem('pb_start_param') || ''; } catch {}
+  }
+  if (sp && isConsumed(sp)) return '';
+  if (sp) {
+    try { sessionStorage.setItem('pb_start_param', sp); } catch {}
+  }
+  return sp;
+}
+
+export function clearStartParam() {
+  try {
+    const tgSp = (() => { try { return getTg()?.initDataUnsafe?.start_param || ''; } catch { return ''; } })();
+    const sp = tgSp || sessionStorage.getItem('pb_start_param') || new URLSearchParams(location.search).get('startapp') || '';
+    if (sp) sessionStorage.setItem('pb_start_consumed', sp);
+    sessionStorage.removeItem('pb_start_param');
+  } catch {}
+  try {
+    const u = new URL(location.href);
+    if (u.searchParams.has('startapp')) {
+      u.searchParams.delete('startapp');
+      history.replaceState(null, '', u.pathname + u.search + u.hash);
+    }
+  } catch {}
+}
+
+export function isTelegram(): boolean {
+  return Boolean(getInitData() || getTg()?.initDataUnsafe?.user?.id);
+}
+
+export function tgUserName(): string | null {
+  try {
+    const u = getTg()?.initDataUnsafe?.user;
+    return u ? (u.first_name || u.username || null) : null;
+  } catch { return null; }
+}
+
+export function haptic(kind: 'light' | 'medium' | 'heavy' | 'success' | 'error' | 'warning' = 'medium') {
+  try {
+    const hf = getTg()?.HapticFeedback;
+    if (!hf) return;
+    if (kind === 'success' || kind === 'error' || kind === 'warning') hf.notificationOccurred(kind);
+    else hf.impactOccurred(kind);
+  } catch {}
+}
+
+export function openExternal(url: string) {
+  const tg = getTg();
+  try {
+    if (tg?.openLink) { tg.openLink(url); return; }
+  } catch {}
+  window.open(url, '_blank');
+}
+
+export function openTelegramLink(url: string) {
+  const tg = getTg();
+  try {
+    if (tg?.openTelegramLink) { tg.openTelegramLink(url); return; }
+  } catch {}
+  openExternal(url);
+}
+
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch { return false; }
+  }
+}
+
+export function shareUrl(url: string, text: string) {
+  const tg = getTg();
+  const full = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}`;
+  try {
+    if (tg?.openTelegramLink) { tg.openTelegramLink(full); return; }
+  } catch {}
+  try {
+    window.open(full, '_blank');
+  } catch {}
+}

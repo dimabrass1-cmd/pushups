@@ -1,0 +1,200 @@
+/* ВАЖНО: пузырь .mascot-line позиционируется АБСОЛЮТНО НАД квадратом .mascot-wrap
+   (bottom: calc(100% + 14px)) и не сдвигает картинку вниз. У родительского блока
+   (или у обёртки вокруг маскота) должно быть свободное место сверху (~90px),
+   иначе пузырь может наложиться на верхний UI или уйти за край экрана. */
+
+.mascot-wrap {
+  position: relative;
+  display: inline-block;
+  vertical-align: middle;
+  line-height: 1;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.mascot-sprite {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 92%;
+  will-change: transform;
+}
+
+.mascot-sprite > img.mascot-base {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 22%;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.mascot-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+/* Настроения (анимируют .mascot-sprite — базовая картинка и SVG всегда движутся вместе) */
+.mascot-sprite.mood-idle {
+  animation: mascot-breathe 2.8s ease-in-out infinite;
+}
+
+.mascot-sprite.mood-happy {
+  animation: mascot-happy 0.9s ease-in-out infinite;
+}
+
+.mascot-sprite.mood-hype {
+  animation: mascot-hype 0.55s ease-in-out infinite;
+}
+
+.mascot-sprite.mood-sad {
+  transform: rotate(-6deg);
+  filter: saturate(.85) brightness(.92);
+  animation: mascot-sad 3.6s ease-in-out infinite;
+}
+
+.mascot-sprite.mood-rest {
+  animation: mascot-rest 4.2s ease-in-out infinite;
+}
+
+/* Реакция на повторение (popKey): короткий мини-прыжок, затем возврат к анимации настроения */
+.mascot-sprite.mascot-pop {
+  animation: mascot-pop 0.35s cubic-bezier(.2, .85, .3, 1.2) both;
+}
+
+@keyframes mascot-breathe {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes mascot-happy {
+  0%, 100% { transform: translateY(0) scaleY(1); }
+  35% { transform: translateY(-13px) scaleY(1.04); }
+  65% { transform: translateY(1px) scaleY(0.96); }
+}
+
+@keyframes mascot-hype {
+  0%, 100% { transform: translateY(0) rotate(-4deg) scale(1.01); }
+  50% { transform: translateY(-8px) rotate(4deg) scale(1.03); }
+}
+
+@keyframes mascot-sad {
+  0%, 100% { transform: rotate(-6deg) translateY(0); }
+  50% { transform: rotate(-4.5deg) translateY(2px); }
+}
+
+@keyframes mascot-rest {
+  0%, 100% { transform: rotate(-2deg) translateY(0); }
+  50% { transform: rotate(2deg) translateY(-4px); }
+}
+
+@keyframes mascot-pop {
+  0% { transform: scale(1, 1) translateY(0); }
+  22% { transform: scale(1.1, 0.9) translateY(3px); }
+  55% { transform: scale(0.94, 1.08) translateY(-20px); }
+  82% { transform: scale(1.04, 0.96) translateY(0); }
+  100% { transform: scale(1, 1) translateY(0); }
+}
+
+/* Лёгкая жизнь аур и питомцев (только opacity — не конфликтует с SVG transform-атрибутами) */
+.mascot-aura-fire {
+  animation: mascot-aura-flicker 0.9s ease-in-out infinite;
+}
+
+.mascot-aura-neon {
+  animation: mascot-aura-pulse 2.2s ease-in-out infinite;
+}
+
+.mascot-aura-storm {
+  animation: mascot-aura-storm 1.3s steps(2, end) infinite;
+}
+
+.mascot-aura-gold {
+  animation: mascot-aura-pulse 3s ease-in-out infinite;
+}
+
+@keyframes mascot-aura-flicker {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.86; }
+}
+
+@keyframes mascot-aura-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.8; }
+}
+
+@keyframes mascot-aura-storm {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.78; }
+}
+
+/* Пузырь реплики над квадратом персонажа */
+.mascot-line {
+  position: absolute;
+  bottom: calc(100% + 14px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(84vw, 330px);
+  background: #ffffff;
+  color: #152512;
+  border: 3px solid #152512;
+  border-radius: 20px;
+  padding: 10px 14px;
+  font-weight: 800;
+  font-size: 14px;
+  line-height: 1.3;
+  text-align: left;
+  z-index: 5;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35);
+  overflow-wrap: break-word;
+  animation: mascot-line-in 0.2s ease-out;
+}
+
+.mascot-line::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -13px;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 12px solid transparent;
+  border-right: 12px solid transparent;
+  border-top: 13px solid #152512;
+  border-bottom: 0;
+}
+
+.mascot-line::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 8px solid transparent;
+  border-right: 8px solid transparent;
+  border-top: 9px solid #ffffff;
+  border-bottom: 0;
+}
+
+@keyframes mascot-line-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(6px) scale(0.96); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mascot-sprite,
+  .mascot-aura-fire,
+  .mascot-aura-neon,
+  .mascot-aura-storm,
+  .mascot-aura-gold,
+  .mascot-line {
+    animation: none !important;
+  }
+}
