@@ -367,7 +367,7 @@ function renderProfileCard(){
 
   const card = document.getElementById('pb-profile-card');
   if(!card) return;
-  card.innerHTML = `
+  const __html = `
     <div class="pb-row">
       <img class="pb-av" src="${escapeHtml(av)}" alt="" onerror="this.src='icon.png'">
       <div>
@@ -393,6 +393,7 @@ function renderProfileCard(){
       <div class="pb-hist-title">${lang==='ru'?'Последние бои':'Recent battles'}</div>
       ${histHtml}
     </div>`;
+  if(card._pbLastHtml !== __html){ card._pbLastHtml = __html; card.innerHTML = __html; }
 }
 
 async function loadHistory(){
