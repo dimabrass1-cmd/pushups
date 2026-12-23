@@ -3,7 +3,7 @@ import { apiCall } from './api';
 import { getStartParam, haptic, isTelegram } from './telegram';
 import { pickLine } from '../game/mascotLines.mjs';
 import type {
-  CatalogItem, ChallengeInfo, Celebration, LeagueData, MascotMood, Profile, Quest,
+  ChallengeInfo, Celebration, LeagueData, MascotMood, Profile, Quest,
   ToastMsg, UnlockedAch, WorkoutRec, WorkoutResult,
 } from './types';
 
@@ -14,8 +14,6 @@ export interface StoreShape {
   isAuthedTg: boolean;
   profile: Profile | null;
   quests: Quest[];
-  catalog: CatalogItem[];
-  ownedIds: string[];
   unlockedAchievements: string[];
   weekActiveDays: number;
   weekChestReady: boolean;
@@ -26,8 +24,6 @@ export interface StoreShape {
   incomingChallenge: ChallengeInfo | null;
   clearIncomingChallenge: () => void;
   claimQuest: (code: string) => Promise<boolean>;
-  buyItem: (itemId: string) => Promise<boolean>;
-  equipItem: (slot: string, itemId: string | null) => Promise<boolean>;
   buyFreeze: () => Promise<boolean>;
   useRecovery: () => Promise<boolean>;
   calibrate: (push: number, squat: number, situp: number) => Promise<boolean>;
@@ -37,8 +33,8 @@ export interface StoreShape {
   reportDuel: (args: { room: string; ex: string; myScore: number; oppScore: number; oppPid?: string | null; submit?: boolean }) => Promise<any | null>;
   createChallenge: (workoutId: string) => Promise<ChallengeInfo | null>;
   getChallenge: (code: string) => Promise<ChallengeInfo | null>;
-  getLeague: () => Promise<LeagueData | null>;
-  duelHistory: () => Promise<any[]>;
+  getLeague: (opts?: { force?: boolean }) => Promise<LeagueData | null>;
+  duelHistory: (force?: boolean) => Promise<any[]>;
   refresh: () => Promise<void>;
   toasts: ToastMsg[];
   pushToast: (text: string, tone?: 'good' | 'info' | 'warn') => void;
@@ -48,7 +44,7 @@ export interface StoreShape {
   mascotLine: string | null;
   mascotMood: MascotMood;
   mascotSay: (event: string, ctx?: Record<string, unknown>) => void;
-  track: (name: string, props?: Record<string, unknown>) => void;
+  track: (name?: string, props?: Record<string, unknown>) => void;
 }
 
 const Ctx = createContext<StoreShape | null>(null);
@@ -78,8 +74,6 @@ function normQuest(q: any): Quest {
 
 const ERR_RU: Record<string, string> = {
   not_enough_coins: 'Не хватает монет — выполни задания дня или выиграй дуэль!',
-  already_owned: 'Этот предмет уже в твоём шкафу',
-  not_for_sale: 'Этот предмет можно получить только за достижение',
   freeze_full: 'Максимум 2 заморозки в запасе',
   recovery_limit: 'На этой неделе восстановительные дни уже использованы (2 из 2)',
   already_done: 'Цель дня уже закрыта — ты большой молодец!',
@@ -90,14 +84,15 @@ const ERR_RU: Record<string, string> = {
   'bad duration': 'Слишком быстрый темп — камера перепроверяет честность повторений',
 };
 
+const LEAGUE_CACHE_TTL = 60_000;
+const DUEL_HISTORY_TTL = 5 * 60_000;
+
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [offline, setOffline] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [quests, setQuests] = useState<Quest[]>([]);
-  const [catalog, setCatalog] = useState<CatalogItem[]>([]);
-  const [ownedIds, setOwnedIds] = useState<string[]>([]);
   const [unlockedAchievements, setUnlockedAchievements] = useState<string[]>([]);
   const [weekActiveDays, setWeekActiveDays] = useState(0);
   const [weekChestReady, setWeekChestReady] = useState(false);
@@ -113,9 +108,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const toastId = useRef(1);
   const lineTimer = useRef<any>(null);
-  const eventQueue = useRef<Array<{ name: string; props: Record<string, unknown> }>>([]);
   const profileRef = useRef<Profile | null>(null);
   profileRef.current = profile;
+  const challengesRef = useRef<ChallengeInfo[]>([]);
+  challengesRef.current = challenges;
+  const leagueCacheRef = useRef<{ data: LeagueData; ts: number } | null>(null);
+  const leagueInflightRef = useRef<Promise<LeagueData | null> | null>(null);
+  const duelHistInflightRef = useRef<Promise<any[]> | null>(null);
+  const duelHistoryCacheRef = useRef<{ data: any[]; ts: number } | null>(null);
   const initialStartParamRef = useRef<string | null>(null);
   if (initialStartParamRef.current === null) initialStartParamRef.current = getStartParam();
 
@@ -149,26 +149,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (p) setProfile(p);
   }, []);
 
-  const track = useCallback((name: string, props: Record<string, unknown> = {}) => {
-    eventQueue.current.push({ name, props });
-    if (eventQueue.current.length > 30) eventQueue.current.splice(0, eventQueue.current.length - 30);
-  }, []);
-
-  useEffect(() => {
-    const t = setInterval(() => {
-      if (!eventQueue.current.length) return;
-      const batch = eventQueue.current.splice(0, 15);
-      apiCall('events', { events: batch }).catch(() => {});
-    }, 4000);
-    return () => clearInterval(t);
-  }, []);
+  const track = useCallback((_name?: string, _props?: Record<string, unknown>) => {}, []);
 
   const handleAchievements = useCallback((unlocked?: UnlockedAch[]) => {
     if (!unlocked || !unlocked.length) return;
     setUnlockedAchievements((prev) => Array.from(new Set([...prev, ...unlocked.map((u) => u.code)])));
     setCelebration({
       kind: 'achievements',
-      items: unlocked.map((u) => ({ title: u.title, subtitle: 'Достижение открыто!', coins: u.coins, itemId: u.itemId, itemTitle: u.itemTitle })),
+      items: unlocked.map((u) => ({ title: u.title, subtitle: 'Достижение открыто!', coins: u.coins })),
     });
   }, []);
 
@@ -183,15 +171,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       setProfile(r.profile);
       setQuests((r.quests || []).map(normQuest));
-      setCatalog(r.catalog || []);
-      setOwnedIds(r.ownedIds || []);
       setUnlockedAchievements(r.unlockedAchievements || []);
       setWeekActiveDays(r.weekActiveDays || 0);
       setWeekChestReady(Boolean(r.weekChestReady));
       setWeekChestClaimed(Boolean(r.weekChestClaimed));
       setWeekStart(r.weekStart || '');
-      setRecentWorkouts(r.recentWorkouts || []);
-      setChallenges(r.challenges || []);
+      setRecentWorkouts((r.recentWorkouts || []).slice(0, 8));
+      const loadedChallenges: ChallengeInfo[] = r.challenges || [];
+      challengesRef.current = loadedChallenges;
+      setChallenges(loadedChallenges);
       setOffline(false);
       setError(null);
       setReady(true);
@@ -204,14 +192,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const spAtMount = initialStartParamRef.current || getStartParam();
+    let cancelled = false;
     refresh().then(async () => {
-      if (spAtMount && spAtMount.startsWith('ch_')) {
-        try {
-          const r: any = await apiCall('get_challenge', { code: spAtMount });
-          if (r?.ok && r.challenge) setIncomingChallenge(r.challenge);
-        } catch {}
+      if (cancelled || !spAtMount || !spAtMount.startsWith('ch_')) return;
+      const local = challengesRef.current.find((c) => c.code === spAtMount);
+      if (local) {
+        setIncomingChallenge(local);
+        return;
       }
+      try {
+        const r: any = await apiCall('get_challenge', { code: spAtMount });
+        if (!cancelled && r?.ok && r.challenge) setIncomingChallenge(r.challenge);
+      } catch {}
     });
+    return () => { cancelled = true; };
   }, [refresh]);
 
   const wrapAction = useCallback(async (fn: () => Promise<any>) => {
@@ -224,8 +218,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       applyProfile(r.profile);
       if (r.quests) setQuests(r.quests.map(normQuest));
-      if (r.ownedIds) setOwnedIds(r.ownedIds);
       if (r.weekActiveDays !== undefined) setWeekActiveDays(r.weekActiveDays);
+      if (r.weekChestReady !== undefined) setWeekChestReady(Boolean(r.weekChestReady));
+      if (r.weekChestClaimed !== undefined) setWeekChestClaimed(Boolean(r.weekChestClaimed));
       return r;
     } catch {
       pushToast('Нет связи с сервером. Проверь интернет и попробуй снова', 'warn');
@@ -244,22 +239,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
     return false;
   }, [wrapAction, pushToast, handleAchievements, mascotSay]);
-
-  const buyItem = useCallback(async (itemId: string) => {
-    const r = await wrapAction(() => apiCall('buy_item', { itemId }));
-    if (r?.ok) {
-      haptic('success');
-      mascotSay('buy_item');
-      pushToast('Предмет куплен и сразу надет на Огурчика!', 'good');
-      return true;
-    }
-    return false;
-  }, [wrapAction, pushToast, mascotSay]);
-
-  const equipItem = useCallback(async (slot: string, itemId: string | null) => {
-    const r = await wrapAction(() => apiCall('equip_item', { slot, itemId }));
-    return Boolean(r?.ok);
-  }, [wrapAction]);
 
   const buyFreeze = useCallback(async () => {
     const r = await wrapAction(() => apiCall('buy_freeze'));
@@ -310,7 +289,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       mascotSay('chest_open');
       setCelebration({
         kind: 'chest',
-        items: [{ title: 'Сундук недели открыт!', subtitle: r.chest?.itemTitle ? `Приз: ${r.chest.itemTitle}` : 'Все предметы шкафа собраны!', coins: r.chest?.coins || 100, itemId: r.chest?.itemId || null, itemTitle: r.chest?.itemTitle || null }],
+        items: [{ title: 'Сундук недели открыт!', subtitle: 'Награда за 4 активных дня недели', coins: r.chest?.coins || 150 }],
       });
       return r;
     }
@@ -323,16 +302,50 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       durationSec: args.durationSec, context: args.context || 'free', challengeCode: args.challengeCode || undefined,
     }));
     if (r?.ok) {
-      if (args.context !== 'duel' && args.context !== 'ranked') {
-        handleAchievements(r.unlocked);
-      } else {
-        handleAchievements(r.unlocked);
+      if (r.weekActiveDays !== undefined) setWeekActiveDays(r.weekActiveDays);
+      if (r.weekChestReady !== undefined) setWeekChestReady(Boolean(r.weekChestReady));
+      if (r.weekChestClaimed !== undefined) setWeekChestClaimed(Boolean(r.weekChestClaimed));
+      if (r.workout?.id) {
+        const w = r.workout as WorkoutRec;
+        setRecentWorkouts((prev) => [w, ...prev.filter((x) => x.id !== w.id)].slice(0, 8));
+      }
+      if (r.unlocked) handleAchievements(r.unlocked);
+      if (args.challengeCode) {
+        const code = args.challengeCode;
+        const myId = profileRef.current?.id || '';
+        const ev = r.challengeEvent;
+        const next = challengesRef.current.map((c) => {
+          if (c.code !== code) return c;
+          const bestOppReps = Math.max(Number(c.bestOppReps) || 0, Number(args.reps) || 0, Number(ev?.oppReps) || 0);
+          if (ev?.type === 'opponent_win') {
+            return {
+              ...c,
+              bestOppReps,
+              status: 'completed',
+              result: 'opponent_win',
+              winnerId: myId || c.opponentId,
+              opponentId: c.opponentId || myId || null,
+            };
+          }
+          if (ev?.type === 'draw') {
+            return {
+              ...c,
+              bestOppReps,
+              status: 'completed',
+              result: 'draw',
+              winnerId: null,
+              opponentId: c.opponentId || myId || null,
+            };
+          }
+          return { ...c, bestOppReps, opponentId: c.opponentId || myId || null };
+        });
+        challengesRef.current = next;
+        setChallenges(next);
       }
       track('workout_complete', { ex: args.exercise, reps: args.reps, context: args.context || 'free' });
-      refresh().catch(() => {});
     }
     return r as WorkoutResult;
-  }, [wrapAction, handleAchievements, track, refresh]);
+  }, [wrapAction, handleAchievements, track]);
 
   const reportDuel = useCallback(async (args: { room: string; ex: string; myScore: number; oppScore: number; oppPid?: string | null; submit?: boolean }) => {
     try {
@@ -341,6 +354,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         oppPid: args.oppPid || null, submit: args.submit !== false,
       });
       if (r?.profile) applyProfile(r.profile);
+      if (r?.applied === true || (r?.ok && args.submit !== false)) duelHistoryCacheRef.current = null;
       return r;
     } catch { return null; }
   }, [applyProfile]);
@@ -350,53 +364,92 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (r?.ok && r.challenge) {
       mascotSay('challenge_sent');
       track('challenge_created', { ex: r.challenge.exercise, reps: r.challenge.creator_reps });
-      refresh().catch(() => {});
-      return {
-        id: r.challenge.id, code: r.challenge.code, exercise: r.challenge.exercise,
-        creatorReps: r.challenge.creator_reps, bestOppReps: 0, status: 'open', result: null,
-        winnerId: null, creatorId: profileRef.current?.id || '', opponentId: null,
-        createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 7 * 86400e3).toISOString(),
-        creatorName: profileRef.current?.displayName || 'Я', opponentName: null, winnerName: null,
-      } as ChallengeInfo;
+      const newCh: ChallengeInfo = {
+        id: r.challenge.id,
+        code: r.challenge.code,
+        exercise: r.challenge.exercise,
+        creatorReps: Number(r.challenge.creator_reps ?? r.challenge.creatorReps ?? 0),
+        bestOppReps: Number(r.challenge.best_opp_reps ?? r.challenge.bestOppReps ?? 0),
+        status: r.challenge.status || 'open',
+        result: r.challenge.result ?? null,
+        winnerId: r.challenge.winner_id ?? r.challenge.winnerId ?? null,
+        creatorId: r.challenge.creator_id ?? r.challenge.creatorId ?? profileRef.current?.id ?? '',
+        opponentId: r.challenge.opponent_id ?? r.challenge.opponentId ?? null,
+        createdAt: r.challenge.created_at ?? r.challenge.createdAt ?? new Date().toISOString(),
+        expiresAt: r.challenge.expires_at ?? r.challenge.expiresAt ?? new Date(Date.now() + 7 * 86400e3).toISOString(),
+        creatorName: profileRef.current?.displayName || 'Я',
+        opponentName: null,
+        winnerName: null,
+      };
+      const next = [newCh, ...challengesRef.current.filter((c) => c.code !== newCh.code)].slice(0, 15);
+      challengesRef.current = next;
+      setChallenges(next);
+      return newCh;
     }
     return null;
-  }, [wrapAction, mascotSay, track, refresh]);
+  }, [wrapAction, mascotSay, track]);
 
   const getChallenge = useCallback(async (code: string) => {
+    const local = challengesRef.current.find((c) => c.code === code);
+    if (local) return local;
     try {
       const r: any = await apiCall('get_challenge', { code });
       return r?.ok ? (r.challenge as ChallengeInfo) : null;
     } catch { return null; }
   }, []);
 
-  const getLeague = useCallback(async () => {
-    try {
-      const r: any = await apiCall('get_league');
-      return r?.ok ? (r as LeagueData) : null;
-    } catch { return null; }
+  const getLeague = useCallback(async (opts?: { force?: boolean }) => {
+    const cached = leagueCacheRef.current;
+    if (!opts?.force && cached && Date.now() - cached.ts < LEAGUE_CACHE_TTL) return cached.data;
+    if (leagueInflightRef.current) return leagueInflightRef.current;
+    leagueInflightRef.current = (async () => {
+      try {
+        const r: any = opts?.force
+          ? await apiCall('get_league', { refreshPoints: true })
+          : await apiCall('get_league');
+        if (!r?.ok) return null;
+        const data: LeagueData = { ...r, tier: r.tier ?? profileRef.current?.leagueTier ?? 0 };
+        leagueCacheRef.current = { data, ts: Date.now() };
+        return data;
+      } catch { return null; } finally {
+        leagueInflightRef.current = null;
+      }
+    })();
+    return leagueInflightRef.current;
   }, []);
 
-  const duelHistory = useCallback(async () => {
-    try {
-      const r: any = await apiCall('duel_history');
-      return r?.ok ? (r.history || []) : [];
-    } catch { return []; }
+  const duelHistory = useCallback(async (force?: boolean) => {
+    const cached = duelHistoryCacheRef.current;
+    if (!force && cached && Date.now() - cached.ts < DUEL_HISTORY_TTL) return cached.data;
+    if (duelHistInflightRef.current) return duelHistInflightRef.current;
+    duelHistInflightRef.current = (async () => {
+      try {
+        const r: any = await apiCall('duel_history');
+        if (!r?.ok) return [];
+        const rows = r.history || [];
+        duelHistoryCacheRef.current = { data: rows, ts: Date.now() };
+        return rows;
+      } catch { return []; } finally {
+        duelHistInflightRef.current = null;
+      }
+    })();
+    return duelHistInflightRef.current;
   }, []);
 
   const value = useMemo<StoreShape>(() => ({
     ready, offline, error, isAuthedTg: isTelegram(),
-    profile, quests, catalog, ownedIds, unlockedAchievements,
+    profile, quests, unlockedAchievements,
     weekActiveDays, weekChestReady, weekChestClaimed, weekStart,
     recentWorkouts, challenges, incomingChallenge,
     clearIncomingChallenge: () => setIncomingChallenge(null),
-    claimQuest, buyItem, equipItem, buyFreeze, useRecovery, calibrate, saveSettings,
+    claimQuest, buyFreeze, useRecovery, calibrate, saveSettings,
     claimChest, recordWorkout, reportDuel, createChallenge, getChallenge, getLeague, duelHistory,
     refresh, toasts, pushToast, dismissToast, celebration, setCelebration,
     mascotLine, mascotMood, mascotSay, track,
   }), [
-    ready, offline, error, profile, quests, catalog, ownedIds, unlockedAchievements,
+    ready, offline, error, profile, quests, unlockedAchievements,
     weekActiveDays, weekChestReady, weekChestClaimed, weekStart, recentWorkouts, challenges, incomingChallenge,
-    claimQuest, buyItem, equipItem, buyFreeze, useRecovery, calibrate, saveSettings, claimChest,
+    claimQuest, buyFreeze, useRecovery, calibrate, saveSettings, claimChest,
     recordWorkout, reportDuel, createChallenge, getChallenge, getLeague, duelHistory, refresh,
     toasts, pushToast, dismissToast, celebration, mascotLine, mascotMood, mascotSay, track,
   ]);

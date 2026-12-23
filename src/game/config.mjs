@@ -48,23 +48,7 @@ export const LEAGUE_TIERS = [
   { name: 'Легендарная лига', short: 'Легенда', icon: '👑', color: '#a855f7' },
 ];
 
-export const RARITY = {
-  common: { label: 'Обычный', color: '#9ca3af' },
-  rare: { label: 'Редкий', color: '#3b82f6' },
-  epic: { label: 'Эпический', color: '#c084fc' },
-  legendary: { label: 'Легендарный', color: '#f59e0b' },
-};
-
-export const SLOTS = [
-  { id: 'head', title: 'Головные уборы', short: 'Голова' },
-  { id: 'eyes', title: 'Очки', short: 'Очки' },
-  { id: 'neck', title: 'Шарфы и плащи', short: 'Шея' },
-  { id: 'hand', title: 'Руки и браслеты', short: 'Руки' },
-  { id: 'aura', title: 'Эффекты и ауры', short: 'Аура' },
-  { id: 'pet', title: 'Питомцы-огурчики', short: 'Питомец' },
-];
-
-export const EXERCISE_NAMES = { push: 'Отжимания', squat: 'Приседания', situp: 'Подъёмы корпуса' };
+export const EXERCISE_NAMES = { push: 'Отжимания', squat: 'Приседания', situp: 'Скручивания' };
 
 export const EXERCISE_IMG = {
   push: './img/pb_push.png',
@@ -73,20 +57,20 @@ export const EXERCISE_IMG = {
 };
 
 export const ACHIEVEMENTS = [
-  { code: 'first_workout', title: 'Первые шаги', desc: 'Сделай первую тренировку', coins: 50, rewardItemId: null },
-  { code: 'reps_100', title: 'Сотня', desc: '100 суммарных повторений', coins: 60, rewardItemId: null },
-  { code: 'reps_1000', title: 'Тысяча силой', desc: '1000 суммарных повторений', coins: 200, rewardItemId: 'hand_gold' },
-  { code: 'reps_5000', title: 'Огурчик-машина', desc: '5000 суммарных повторений', coins: 300, rewardItemId: null },
-  { code: 'streak_7', title: 'Упорный', desc: '7 дней серии активности', coins: 120, rewardItemId: null },
-  { code: 'streak_14', title: 'Две недели силы', desc: '14 дней серии подряд', coins: 200, rewardItemId: 'head_crown' },
-  { code: 'streak_30', title: 'Месяц характера', desc: '30 дней серии подряд', coins: 500, rewardItemId: null },
-  { code: 'workouts_30', title: 'Железный характер', desc: '30 завершённых тренировок', coins: 150, rewardItemId: null },
-  { code: 'wins_5', title: 'Соперник', desc: 'Победи в 5 дуэлях', coins: 120, rewardItemId: null },
-  { code: 'wins_20', title: 'Гроза дуэлей', desc: 'Победи в 20 дуэлях', coins: 250, rewardItemId: null },
-  { code: 'level_10', title: 'Десятый уровень', desc: 'Достигни 10 уровня', coins: 250, rewardItemId: 'aura_gold' },
-  { code: 'league_win', title: 'Победитель лиги', desc: 'Займи 1 место в недельной лиге', coins: 200, rewardItemId: 'pet_king' },
-  { code: 'league_top3', title: 'Призёр лиги', desc: 'Попади в топ-3 недельной лиги', coins: 120, rewardItemId: 'neck_medal' },
-  { code: 'challenger', title: 'Вызов принят', desc: 'Выиграй асинхронный вызов у друга', coins: 80, rewardItemId: null },
+  { code: 'first_workout', title: 'Первые шаги', desc: 'Сделай первую тренировку', coins: 50 },
+  { code: 'reps_100', title: 'Сотня', desc: '100 суммарных повторений', coins: 60 },
+  { code: 'reps_1000', title: 'Тысяча силой', desc: '1000 суммарных повторений', coins: 260 },
+  { code: 'reps_5000', title: 'Огурчик-машина', desc: '5000 суммарных повторений', coins: 300 },
+  { code: 'streak_7', title: 'Упорный', desc: '7 дней серии активности', coins: 120 },
+  { code: 'streak_14', title: 'Две недели силы', desc: '14 дней серии подряд', coins: 260 },
+  { code: 'streak_30', title: 'Месяц характера', desc: '30 дней серии подряд', coins: 500 },
+  { code: 'workouts_30', title: 'Железный характер', desc: '30 завершённых тренировок', coins: 150 },
+  { code: 'wins_5', title: 'Соперник', desc: 'Победи в 5 дуэлях', coins: 120 },
+  { code: 'wins_20', title: 'Гроза дуэлей', desc: 'Победи в 20 дуэлях', coins: 250 },
+  { code: 'level_10', title: 'Десятый уровень', desc: 'Достигни 10 уровня', coins: 320 },
+  { code: 'league_win', title: 'Победитель лиги', desc: 'Займи 1 место в недельной лиге', coins: 260 },
+  { code: 'league_top3', title: 'Призёр лиги', desc: 'Попади в топ-3 недельной лиги', coins: 160 },
+  { code: 'challenger', title: 'Вызов принят', desc: 'Выиграй асинхронный вызов у друга', coins: 80 },
 ];
 
 const ACHIEVEMENT_TARGETS = {
@@ -150,12 +134,14 @@ export function getAchievementProgress(code, profile = {}, extra = {}) {
 
 export const HINT_TEXTS = {
   start_cam: 'Включи камеру, чтобы начать',
-  body_not_found: 'Встань в кадр целиком',
+  body_not_found: 'Не вижу тебя — поставь телефон чуть дальше',
   push_show_upper: 'Покажи плечи и руки',
-  squat_show_legs: 'Покажи ноги целиком в кадре',
-  situp_show_body: 'Ляг так, чтобы видеть корпус',
+  push_front_hint: 'Упор лёжа лицом к телефону — сгибай локти',
+  push_halfway: 'Чуть ниже! Опускай грудь к полу',
+  squat_show_legs: 'В кадре должны быть бёдра и колени',
+  situp_show_body: 'Покажи плечи, бёдра и колени в кадре',
   move_closer: 'Подойди чуть ближе к камере',
-  turn_side_push: 'Ляг боком к камере, всем корпусом',
+  turn_side_push: 'Ляг в упор лёжа (боком к камере) или нажми «Спереди»',
   lie_plank: 'Встань в упор лёжа на полу',
   hip_sag: 'Поясница провисает — подтяни таз!',
   hip_pike: 'Опусти таз — тело ровной линией',
@@ -174,14 +160,15 @@ export const HINT_TEXTS = {
   squat_deeper: 'Нужно глубже, опустись ещё ниже',
   squat_drop_more: 'Опускай таз ещё ниже',
   stand_straight: 'Встань ровно и выпрямись',
-  step_back_full: 'Отойди чуть дальше от камеры',
-  situp_show_legs: 'Покажи колени и стопы в кадре',
-  bend_knees_situp: 'Согни колени для подъёма',
-  lie_back_down: 'Ложись на спину полностью',
-  situp_lift: 'Поднимай корпус вверх',
-  situp_higher: 'Поднимайся выше к коленям',
-  lower_back_down: 'Опускай спину на пол',
-  situp_hold_top: 'Задержись наверху на секунду',
+  step_back_full: 'Встань чуть дальше, чтобы были видны колени',
+  situp_show_legs: 'Покажи плечи, бёдра и колени в кадре',
+  bend_knees_situp: 'Согни колени для скручиваний',
+  lie_back_down: 'Опусти лопатки к полу, руки за головой или на груди',
+  situp_lift: 'Скручивайся: подними плечи и лопатки от пола',
+  situp_higher: 'Чуть выше — оторви лопатки от пола',
+  situp_partial_hint: 'Отрывай лопатки от пола и возвращайся вниз',
+  lower_back_down: 'Медленно опускайся обратно, не падая',
+  situp_hold_top: 'Задержись наверху чуть-чуть',
 };
 
 export function hintText(key) {

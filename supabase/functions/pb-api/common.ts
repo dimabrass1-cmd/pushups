@@ -20,7 +20,7 @@ let secretCache: Record<string, string> = {};
 let secretCacheAt = 0;
 export async function getSecret(key: string): Promise<string> {
   const now = Date.now();
-  if (now - secretCacheAt > 60000 || !(key in secretCache)) {
+  if (now - secretCacheAt > 30 * 60 * 1000 || !(key in secretCache)) {
     const db = admin();
     const { data } = await db.from('app_secrets').select('key, value').in('key', ['bot_token', 'cron_secret', 'webhook_secret', 'dev_login_key']);
     for (const row of data || []) secretCache[row.key] = row.value;

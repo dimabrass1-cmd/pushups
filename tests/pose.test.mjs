@@ -219,3 +219,115 @@ test('situps: real trunk lifts counted, tiny 18-degree shoulder lifts rejected',
   }
   assert.equal(eng2.reps, 0, 'tiny 19deg shoulder lifts must not count');
 });
+
+// Front/axial view: phone on floor in front of athlete's head; body extends away along world Z, shoulders wide in X.
+function pushupFrontLm({ elbowDeg = 168 } = {}) {
+  const lm = Array.from({ length: 33 }, () => pt(0.5, 0.5, 0.05));
+  const build = (sIdx, eIdx, wIdx, hIdx, sx, sign) => {
+    const S = { x: sx, y: -0.14, z: 0, visibility: 0.98 };
+    const H = { x: sx, y: -0.17, z: -0.55, visibility: 0.85 };
+    const E = { x: sx + sign * 0.23, y: 0.08, z: 0.08, visibility: 0.98 };
+    // a: elbow->shoulder unit; b: orthogonal unit along desired forearm direction (down/forward)
+    let ax = S.x - E.x, ay = S.y - E.y, az = S.z - E.z;
+    const al = Math.hypot(ax, ay, az); ax /= al; ay /= al; az /= al;
+    const rx = sign * 0.45, ry = 0.85, rz = 0.2;
+    const dot = ax * rx + ay * ry + az * rz;
+    let bx = rx - ax * dot, by = ry - ay * dot, bz = rz - az * dot;
+    const bl = Math.hypot(bx, by, bz); bx /= bl; by /= bl; bz /= bl;
+    const th = elbowDeg * D2R;
+    const dx = ax * Math.cos(th) + bx * Math.sin(th);
+    const dy = ay * Math.cos(th) + by * Math.sin(th);
+    const dz = az * Math.cos(th) + bz * Math.sin(th);
+    const W = { x: E.x + dx * 0.27, y: E.y + dy * 0.27, z: E.z + dz * 0.27, visibility: 0.98 };
+    lm[sIdx] = S; lm[eIdx] = E; lm[wIdx] = W; lm[hIdx] = H;
+  };
+  build(12, 14, 16, 24, 0.18, 1);
+  build(11, 13, 15, 23, -0.18, -1);
+  // Legs/knees/ankles out of frame
+  for (const i of [25, 26, 27, 28]) lm[i] = pt(0.5, 0.9, 0.05);
+  return { lm, w: lm.map(p => ({ ...p })) };
+}
+
+test('pushups front view: head-to-phone axial geometry counts reps and never demands side turn', () => {
+  const eng = new RepEngine('push');
+  eng.setViewMode('front');
+  runSeq(eng, Array.from({ length: 10 }, () => pushupFrontLm({ elbowDeg: 166 })));
+  assert.equal(eng.ready, true, 'arms extended facing camera should arm engine');
+  let t = 400;
+  for (let r = 0; r < 5; r++) {
+    const seq = [
+      ...ramp(166, 86, 10, a => pushupFrontLm({ elbowDeg: a })),
+      ...Array.from({ length: 3 }, () => pushupFrontLm({ elbowDeg: 86 })),
+      ...ramp(86, 166, 10, a => pushupFrontLm({ elbowDeg: a })),
+      ...Array.from({ length: 4 }, () => pushupFrontLm({ elbowDeg: 166 })),
+    ];
+    t = runSeq(eng, seq, t).endTs + 250;
+  }
+  assert.equal(eng.reps, 5, `expected 5 front pushups, got ${eng.reps}`);
+});
+
+// Squat without ankles (feet cropped out) and without wrists/elbows: shoulders, hips, knees only.
+function squatUpperLm({ hipFlexDeg = 174, hipDrop = 0 } = {}) {
+  const lm = Array.from({ length: 33 }, () => pt(0.5, 0.5, 0.1));
+  const hy = 0.45 + hipDrop;
+  const H = pt(0.5, hy);
+  // torso leans slightly forward with depth, shoulder above hip
+  const torsoRad = (8 + hipDrop * 40) * D2R;
+  const S = pt(H.x - 0.42 * Math.sin(torsoRad), H.y - 0.42 * Math.cos(torsoRad));
+  // thigh direction from hip to knee rotates so angle between H->S and H->K equals hipFlexDeg
+  const uS = Math.atan2(S.y - H.y, S.x - H.x);
+  const kAng = uS + hipFlexDeg * D2R;
+  const K = pt(H.x + 0.28 * Math.cos(kAng), H.y + 0.28 * Math.sin(kAng));
+  lm[11] = S; lm[12] = pt(S.x + 0.02, S.y, 0.9);
+  lm[23] = H; lm[24] = pt(H.x + 0.02, H.y, 0.9);
+  lm[25] = K; lm[26] = pt(K.x + 0.02, K.y, 0.9);
+  // ankles, elbows, wrists invisible
+  lm[27] = pt(K.x, K.y + 0.2, 0.08); lm[28] = pt(K.x + 0.02, K.y + 0.2, 0.08);
+  lm[13] = pt(S.x, S.y + 0.1, 0.1); lm[14] = pt(S.x, S.y + 0.1, 0.1);
+  lm[15] = pt(S.x, S.y + 0.15, 0.1); lm[16] = pt(S.x, S.y + 0.15, 0.1);
+  return { lm, w: lm.map(p => ({ ...p })) };
+}
+
+test('squats: count reps when ankles and arms are out of frame (hips and knees visible)', () => {
+  const eng = new RepEngine('squat');
+  runSeq(eng, Array.from({ length: 12 }, () => squatUpperLm({ hipFlexDeg: 172, hipDrop: 0 })));
+  assert.equal(eng.ready, true, 'hip+knee visible must be enough to arm squat');
+  let t = 500;
+  for (let r = 0; r < 5; r++) {
+    const seq = [
+      ...ramp(172, 95, 10, a => squatUpperLm({ hipFlexDeg: a, hipDrop: ((172 - a) / 80) * 0.24 })),
+      ...Array.from({ length: 3 }, () => squatUpperLm({ hipFlexDeg: 95, hipDrop: 0.24 })),
+      ...ramp(95, 172, 10, a => squatUpperLm({ hipFlexDeg: a, hipDrop: ((172 - a) / 80) * 0.24 })),
+      ...Array.from({ length: 5 }, () => squatUpperLm({ hipFlexDeg: 172, hipDrop: 0 })),
+    ];
+    const res = runSeq(eng, seq, t);
+    assert.notEqual(res.last.hintKey, 'step_back_full');
+    assert.notEqual(res.last.hintKey, 'squat_show_legs');
+    t = res.endTs + 300;
+  }
+  assert.equal(eng.reps, 5, `expected 5 squats without ankles, got ${eng.reps}`);
+});
+
+function crunchOnlyTorsoLm({ torsoDeg = 5 } = {}) {
+  const f = situpLm({ torsoDeg });
+  // hide knees and ankles completely
+  for (const i of [25, 26, 27, 28]) f.lm[i] = pt(f.lm[i].x, f.lm[i].y, 0.05);
+  return f;
+}
+
+test('crunches (abs): partial curl-ups returning short of full floor contact are counted, without knees/feet in frame', () => {
+  const eng = new RepEngine('situp');
+  runSeq(eng, Array.from({ length: 14 }, () => crunchOnlyTorsoLm({ torsoDeg: 4 })));
+  assert.equal(eng.ready, true);
+  let t = 500;
+  for (let r = 0; r < 6; r++) {
+    const seq = [
+      ...ramp(4, 22, 10, a => crunchOnlyTorsoLm({ torsoDeg: a })), // lift ~18 deg above lying, NOT a full sit-up
+      ...Array.from({ length: 3 }, () => crunchOnlyTorsoLm({ torsoDeg: 22 })),
+      ...ramp(22, 7, 10, a => crunchOnlyTorsoLm({ torsoDeg: a })), // lower back down toward baseline (7 deg, not 0)
+      ...Array.from({ length: 8 }, () => crunchOnlyTorsoLm({ torsoDeg: 5 })),
+    ];
+    t = runSeq(eng, seq, t).endTs + 250;
+  }
+  assert.equal(eng.reps, 6, `expected 6 partial crunches, got ${eng.reps}`);
+});

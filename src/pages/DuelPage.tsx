@@ -214,7 +214,7 @@ export function DuelPage({ go }: { go: (to: string) => void }) {
               Живая дуэль на 60 секунд, рейтинг ELO или асинхронный вызов другу в удобное время
             </div>
           </div>
-          <Mascot equipped={profile?.equipped} size={92} mood="hype" />
+          <Mascot size={92} mood="hype" />
         </div>
       </div>
 

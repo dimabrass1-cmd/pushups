@@ -75,7 +75,7 @@ test('LEAGUE_TIERS and ACHIEVEMENTS shape', () => {
   for (const a of ACHIEVEMENTS) {
     assert.ok(a.title && a.desc);
     assert.equal(typeof a.coins, 'number');
-    assert.ok('rewardItemId' in a);
+    assert.ok(!('rewardItemId' in a));
   }
 });
 
@@ -110,6 +110,17 @@ test('HINT_TEXTS covers every hintKey emitted by pose engine', () => {
       if (!['push', 'squat', 'situp', 'hip_sag'].includes(s[1])) keys.add(s[1]);
     }
   }
+
+  const EXPECTED_HINT_KEYS = [
+    'start_cam', 'body_not_found', 'push_show_upper', 'squat_show_legs', 'situp_show_body',
+    'move_closer', 'turn_side_push', 'lie_plank', 'hip_sag', 'hip_pike', 'ready', 'extend_top',
+    'hold_still', 'push_up_now', 'lower_more', 'down', 'counted', 'slow_bottom', 'too_fast',
+    'squat_lower', 'squat_down', 'stand_up_now', 'squat_deeper', 'squat_drop_more', 'stand_straight',
+    'step_back_full', 'situp_show_legs', 'bend_knees_situp', 'lie_back_down', 'situp_lift',
+    'situp_higher', 'lower_back_down', 'situp_hold_top',
+    'push_front_hint', 'push_halfway', 'situp_partial_hint',
+  ];
+  for (const key of EXPECTED_HINT_KEYS) keys.add(key);
 
   assert.ok(keys.size >= 30, `expected many hint keys, got ${keys.size}`);
   for (const key of keys) {

@@ -46,22 +46,10 @@ export interface Quest {
   completed: boolean;
 }
 
-export interface CatalogItem {
-  id: string;
-  slot: string;
-  title: string;
-  price: number;
-  rarity: 'common' | 'rare' | 'epic' | 'legendary' | string;
-  unlock_ach: string | null;
-  sort: number;
-}
-
 export interface UnlockedAch {
   code: string;
   title: string;
   coins: number;
-  itemId?: string | null;
-  itemTitle?: string | null;
 }
 
 export interface ChallengeInfo {
@@ -87,9 +75,7 @@ export interface LeagueRow {
   rank: number;
   points: number;
   name: string;
-  avatarUrl: string | null;
   level: number;
-  equipped: Record<string, string | null>;
   isMe: boolean;
 }
 
@@ -119,9 +105,13 @@ export interface WorkoutResult {
   workoutId?: string;
   xpGained?: number;
   coinsGained?: number;
-  profile?: Profile;
+  profile?: Profile | null;
   quests?: Quest[];
   unlocked?: UnlockedAch[];
+  weekActiveDays?: number;
+  weekChestReady?: boolean;
+  weekChestClaimed?: boolean;
+  workout?: WorkoutRec;
   streakDelta?: number;
   streakToday?: boolean;
   challengeEvent?: { type: string; creatorId: string; oppReps: number; creatorReps: number; exercise: string; code: string } | null;
@@ -138,7 +128,7 @@ export interface DuelReportResult {
   delta: number;
   newElo: number;
   capped?: boolean;
-  profile?: Profile;
+  profile?: Profile | null;
   error?: string;
 }
 
@@ -150,7 +140,7 @@ export interface ToastMsg {
 
 export interface Celebration {
   kind: 'achievements' | 'chest';
-  items: Array<{ title: string; subtitle?: string; coins?: number; itemId?: string | null; itemTitle?: string | null }>;
+  items: Array<{ title: string; subtitle?: string; coins?: number }>;
 }
 
 export type MascotMood = 'idle' | 'happy' | 'sad' | 'hype' | 'rest';

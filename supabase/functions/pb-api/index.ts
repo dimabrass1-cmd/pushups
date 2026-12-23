@@ -10,6 +10,12 @@ function isoWeekKey(mondayDateStr: string): string {
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CHALLENGE_COLS = 'id, code, exercise, creator_id, opponent_id, creator_reps, best_opp_reps, status, result, winner_id, created_at, expires_at';
+
+const uidCache = new Map<string, { uid: string; exp: number }>();
+const UID_CACHE_TTL = 10 * 60 * 1000;
+const botStartedSetUids = new Set<string>();
+const leaguePointsRefreshedAt = new Map<string, number>();
 
 function mapQuest(q: Record<string, unknown>) {
   return {
@@ -99,30 +105,44 @@ Deno.serve(async (req: Request) => {
     const db = admin();
 
     // Auth: verified Telegram initData HMAC (or isolated dev test account via secret key)
+    const action = String(body.action || 'bootstrap');
     let uid: string | null = null;
     const initData = String(req.headers.get('x-telegram-init-data') || body.initData || '');
     const devKey = req.headers.get('x-dev-key') || '';
     if (initData) {
       const tgUser = await verifyInitData(initData);
       if (!tgUser) return new Response(JSON.stringify({ ok: false, error: 'bad_init_data' }), { status: 401, headers: CORS });
-      const tz = validTz(body.tz);
-      const { data, error } = await db.rpc('pb_ensure_profile', {
-        p_tg_id: tgUser.id, p_username: tgUser.username || '', p_first_name: tgUser.first_name || '',
-        p_photo_url: tgUser.photo_url || '', p_tz: tz,
-      });
-      if (error || !data) return new Response(JSON.stringify({ ok: false, error: 'profile_error' }), { status: 500, headers: CORS });
-      uid = data as string;
-      await db.from('profiles').update({ bot_started: true }).eq('id', uid).is('bot_started', false).select('id').then(() => {});
+      const cacheKey = 'tg:' + String(tgUser.id);
+      const cached = uidCache.get(cacheKey);
+      if (cached && cached.exp > Date.now()) {
+        uid = cached.uid;
+      } else {
+        const { data, error } = await db.rpc('pb_ensure_profile', {
+          p_tg_id: tgUser.id, p_username: tgUser.username || '', p_first_name: tgUser.first_name || '',
+          p_photo_url: tgUser.photo_url || '', p_tz: validTz(body.tz),
+        });
+        if (error || !data) return new Response(JSON.stringify({ ok: false, error: 'profile_error' }), { status: 500, headers: CORS });
+        uid = data as string;
+        uidCache.set(cacheKey, { uid, exp: Date.now() + UID_CACHE_TTL });
+      }
+      if (action === 'bootstrap' && !botStartedSetUids.has(uid)) {
+        botStartedSetUids.add(uid);
+        db.from('profiles').update({ bot_started: true }).eq('id', uid).is('bot_started', false).then(() => {}, () => {});
+      }
     } else if (devKey && devKey === (await getSecret('dev_login_key'))) {
-      const { data } = await db.rpc('pb_ensure_profile', {
-        p_tg_id: -990000001, p_username: 'ogur_test', p_first_name: 'Тест Огурчик', p_photo_url: null, p_tz: validTz(body.tz),
-      });
-      uid = data as string;
+      const cached = uidCache.get('dev');
+      if (cached && cached.exp > Date.now()) {
+        uid = cached.uid;
+      } else {
+        const { data } = await db.rpc('pb_ensure_profile', {
+          p_tg_id: -990000001, p_username: 'ogur_test', p_first_name: 'Тест Огурчик', p_photo_url: null, p_tz: validTz(body.tz),
+        });
+        uid = data as string;
+        uidCache.set('dev', { uid, exp: Date.now() + UID_CACHE_TTL });
+      }
     } else {
       return new Response(JSON.stringify({ ok: false, error: 'unauthorized' }), { status: 401, headers: CORS });
     }
-
-    const action = String(body.action || 'bootstrap');
 
     const sendRpc = async (fn: string, args: Record<string, unknown>) => {
       const { data, error } = await db.rpc(fn, args);
@@ -144,16 +164,12 @@ Deno.serve(async (req: Request) => {
         wsEnd.setUTCDate(wsEnd.getUTCDate() + 6);
         const wsEndStr = wsEnd.toISOString().slice(0, 10);
 
-        const [questsQ, catQ, ownQ, achQ, wkQ, recentQ, chalQ, resQ, streakWkQ] = await Promise.all([
-          db.from('daily_quests').select('*').eq('user_id', uid).eq('day', today),
-          db.from('item_catalog').select('*').order('sort'),
-          db.from('user_items').select('item_id').eq('user_id', uid),
+        const [questsQ, achQ, wkQ, recentQ, chalQ] = await Promise.all([
+          db.from('daily_quests').select('code, kind, exercise, target, progress, xp_reward, coin_reward, league_pts, claimed').eq('user_id', uid).eq('day', today),
           db.from('user_achievements').select('code').eq('user_id', uid),
           db.from('workouts').select('day').eq('user_id', uid).gte('day', ws).lte('day', wsEndStr),
-          db.from('workouts').select('id, exercise, reps, best_set, duration_sec, created_at').eq('user_id', uid).order('created_at', { ascending: false }).limit(12),
-          db.from('challenges').select('*').or(`creator_id.eq.${uid},opponent_id.eq.${uid}`).order('created_at', { ascending: false }).limit(25),
-          db.from('league_results').select('*').eq('user_id', uid).order('week_start', { ascending: false }).limit(1),
-          db.from('streak_days').select('day, kind').eq('user_id', uid).gte('day', ws).lte('day', wsEndStr),
+          db.from('workouts').select('id, exercise, reps, best_set, duration_sec, created_at').eq('user_id', uid).order('created_at', { ascending: false }).limit(8),
+          db.from('challenges').select(CHALLENGE_COLS).or(`creator_id.eq.${uid},opponent_id.eq.${uid}`).order('created_at', { ascending: false }).limit(15),
         ]);
         const weekActiveDays = new Set((wkQ.data || []).map((w: Record<string, unknown>) => w.day)).size;
         const challenges = await attachNames(db, chalQ.data || []);
@@ -163,17 +179,13 @@ Deno.serve(async (req: Request) => {
           serverDate: today,
           profile,
           quests: questsRaw.map(mapQuest),
-          catalog: catQ.data || [],
-          ownedIds: (ownQ.data || []).map((r) => r.item_id),
           unlockedAchievements: (achQ.data || []).map((r) => r.code),
           weekActiveDays,
-          weekStreakDays: streakWkQ.data || [],
           weekStart: ws,
           weekChestReady: weekActiveDays >= 4 && profile?.weekChestClaimed !== isoWeekKey(ws),
           weekChestClaimed: profile?.weekChestClaimed === isoWeekKey(ws),
           recentWorkouts: recentQ.data || [],
           challenges,
-          lastLeagueResult: (resQ.data && resQ.data[0]) || null,
         }, { headers: CORS });
       }
 
@@ -195,10 +207,6 @@ Deno.serve(async (req: Request) => {
 
       case 'claim_quest':
         return await sendRpc('pb_claim_quest', { p_user: uid, p_code: String(body.code || 'main') });
-      case 'buy_item':
-        return await sendRpc('pb_buy_item', { p_user: uid, p_item: String(body.itemId || '') });
-      case 'equip_item':
-        return await sendRpc('pb_equip_item', { p_user: uid, p_slot: String(body.slot || ''), p_item: body.itemId ? String(body.itemId) : null });
       case 'buy_freeze':
         return await sendRpc('pb_buy_freeze', { p_user: uid });
       case 'use_recovery':
@@ -220,7 +228,7 @@ Deno.serve(async (req: Request) => {
       case 'get_challenge': {
         const code = String(body.code || '');
         if (!/^ch_[a-f0-9]{10}$/.test(code)) return Response.json({ ok: false, error: 'bad_code' }, { headers: CORS });
-        const { data } = await db.from('challenges').select('*').eq('code', code).maybeSingle();
+        const { data } = await db.from('challenges').select(CHALLENGE_COLS).eq('code', code).maybeSingle();
         if (!data) return Response.json({ ok: false, error: 'not_found' }, { headers: CORS });
         const arr = await attachNames(db, [data]);
         return Response.json({ ok: true, challenge: arr[0] }, { headers: CORS });
@@ -235,7 +243,7 @@ Deno.serve(async (req: Request) => {
       }
       case 'duel_history': {
         const { data } = await db.from('matches').select('id, player1_id, player2_id, winner_id, score1, score2, ex, finished_at')
-          .or(`player1_id.eq.${uid},player2_id.eq.${uid}`).eq('status', 'finished').order('finished_at', { ascending: false }).limit(15);
+          .or(`player1_id.eq.${uid},player2_id.eq.${uid}`).eq('status', 'finished').order('finished_at', { ascending: false }).limit(8);
         const ids = new Set<string>();
         for (const m of data || []) ids.add(String(m.player1_id === uid ? m.player2_id : m.player1_id));
         const names: Record<string, string> = {};
@@ -260,22 +268,31 @@ Deno.serve(async (req: Request) => {
       }
       case 'get_league': {
         const { data: cohortId } = await db.rpc('pb_ensure_league', { p_uid: uid });
-        await db.rpc('pb_refresh_league_points', { p_uid: uid });
+        const lastRefresh = leaguePointsRefreshedAt.get(uid) || 0;
+        if (body.refreshPoints === true || Date.now() - lastRefresh >= 60000) {
+          leaguePointsRefreshedAt.set(uid, Date.now());
+          await db.rpc('pb_refresh_league_points', { p_uid: uid });
+        }
         const { data: members } = await db.from('league_members').select('user_id, points, tier, updated_at')
           .eq('cohort_id', String(cohortId)).order('points', { ascending: false }).order('updated_at', { ascending: true }).limit(30);
         const uids = (members || []).map((m) => m.user_id);
         const pmap: Record<string, Record<string, unknown>> = {};
         if (uids.length) {
-          const { data: ps } = await db.from('profiles').select('id, display_name, username, avatar_url, level, equipped').in('id', uids);
+          const { data: ps } = await db.from('profiles').select('id, display_name, username, level').in('id', uids);
           for (const p of ps || []) pmap[p.id] = p;
         }
-        const { data: prof } = await db.rpc('pb_profile_json', { p_uid: uid });
+        let tier = Number(members?.find((m) => m.user_id === uid)?.tier ?? -1);
+        if (tier < 0) {
+          const { data: myRow } = await db.from('league_members').select('tier')
+            .eq('cohort_id', String(cohortId)).eq('user_id', uid).maybeSingle();
+          tier = myRow?.tier ?? 0;
+        }
         const rows = (members || []).map((m, idx) => {
           const p = pmap[m.user_id] || {};
           return {
             userId: m.user_id, rank: idx + 1, points: m.points,
-            name: p.display_name || p.username || 'Огурчик', avatarUrl: p.avatar_url || null,
-            level: p.level || 1, equipped: p.equipped || {}, isMe: m.user_id === uid,
+            name: p.display_name || p.username || 'Огурчик',
+            level: p.level || 1, isMe: m.user_id === uid,
           };
         });
         const now = new Date();
@@ -283,18 +300,10 @@ Deno.serve(async (req: Request) => {
         nextMon.setUTCDate(nextMon.getUTCDate() + ((8 - (nextMon.getUTCDay() || 7)) % 7 || 7));
         const { data: lastRes } = await db.from('league_results').select('*').eq('user_id', uid).order('week_start', { ascending: false }).limit(1);
         return Response.json({
-          ok: true, cohortId, tier: prof?.leagueTier || 0, rows,
+          ok: true, cohortId, tier, rows,
           size: rows.length, promotionSlots: 7, demotionSlots: rows.length >= 10 ? 4 : 0,
           nextResetAt: nextMon.toISOString(), lastResult: lastRes && lastRes[0] || null,
         }, { headers: CORS });
-      }
-      case 'events': {
-        const list = Array.isArray(body.events) ? body.events.slice(0, 25) : [{ name: body.name, props: body.props || {} }];
-        const rows = list
-          .filter((e: Record<string, unknown>) => e && /^[a-z0-9_]{2,40}$/.test(String(e.name || '')))
-          .map((e: Record<string, unknown>) => ({ user_id: uid, name: String(e.name), props: JSON.stringify(e.props || {}).slice(0, 4000) ? (e.props || {}) : {} }));
-        if (rows.length) await db.from('events').insert(rows);
-        return Response.json({ ok: true, count: rows.length }, { headers: CORS });
       }
       case 'mark_bot_check':
         return Response.json({ ok: true, botStarted: true }, { headers: CORS });

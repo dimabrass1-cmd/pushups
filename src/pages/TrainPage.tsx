@@ -80,24 +80,24 @@ const INITIAL_HUD: HudState = {
 
 const SETUP_RULES: Record<ExerciseKey, [string, string, string]> = {
   push: [
-    'Телефон поставь на пол СБОКУ от себя (вид сбоку)',
-    'Чтобы в кадре были плечи, локти, бёдра и ступни',
-    'Ляг в планку, руки на ширине плеч — Огурчик начнёт считать',
+    'Не помещаешься сбоку? Выбери «Спереди» — телефон на полу перед головой',
+    'В «Спереди» в кадре нужны только плечи, локти и кисти (ноги не обязательны)',
+    'В «Сбоку» достаточно плеч, локтей и бёдер — стопы необязательны',
   ],
   squat: [
-    'Телефон сбоку, целиком с ногами',
-    'Вставь боком к камере в метре от телефона',
-    'Приседай до параллели с полом и вставай до выпрямления коленей',
+    'Телефон поставь сбоку или спереди на уровне коленей–бёдер',
+    'Целиком влезать не нужно: важно, чтобы были видны бёдра и колени',
+    'Приседай и вставай — Огурчик сам отследит глубину',
   ],
   situp: [
-    'Телефон сбоку от коврика, невысоко',
-    'Колени согнуты, стопы на полу — видно плечи, таз и колени',
-    'Поднимай корпус на полную, опускай спину обратно на коврик',
+    'Телефон поставь сбоку невысоко, уровень чуть выше пола',
+    'В кадре должны быть плечи и бёдра (колени и стопы необязательны)',
+    'Скручивайся: отрывай плечи и лопатки от пола и плавно опускай обратно',
   ],
 };
 
 const SHORT_EX: Record<ExerciseKey, string> = {
-  push: 'Отжимания', squat: 'Приседания', situp: 'Корпус',
+  push: 'Отжимания', squat: 'Приседания', situp: 'Пресс',
 };
 
 const BONES: Array<[number, number]> = [
@@ -261,8 +261,10 @@ function StatTile({ label, value, accent }: { label: string; value: string; acce
 
 export function TrainPage({ search, go }: { search: Record<string, string>; go: (to: string) => void }) {
   const {
-    profile, quests, getChallenge, recordWorkout, reportDuel, createChallenge, claimQuest, calibrate, mascotSay, track, pushToast,
+    profile, quests, challenges, getChallenge, recordWorkout, reportDuel, createChallenge, claimQuest, calibrate, mascotSay, track, pushToast,
   } = useStore();
+  const challengesLiveRef = useRef(challenges);
+  challengesLiveRef.current = challenges;
 
   const roomFromUrl = useMemo(() => normalizeRoom(search.room), [search.room]);
   const [mode, setMode] = useState<Mode>(() => {
@@ -345,8 +347,20 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const tsRef = useRef(0);
   const inFlightRef = useRef(false);
   const latestLmRef = useRef<Array<{ x: number; y: number; visibility?: number }> | null>(null);
+  const [pushView, setPushView] = useState<'auto' | 'side' | 'front'>(() => {
+    try {
+      const v = localStorage.getItem('pb_push_view');
+      return v === 'side' || v === 'front' ? v : 'auto';
+    } catch { return 'auto'; }
+  });
+  const pushViewRef = useRef(pushView);
+  pushViewRef.current = pushView;
+  const [videoAspect, setVideoAspect] = useState(3 / 4);
   const engineRef = useRef<InstanceType<typeof RepEngine> | null>(null);
-  if (!engineRef.current) engineRef.current = new RepEngine(ex);
+  if (!engineRef.current) {
+    engineRef.current = new RepEngine(ex);
+    try { (engineRef.current as any).setViewMode?.(pushViewRef.current); } catch {}
+  }
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const startedAtRef = useRef<number | null>(null);
@@ -501,7 +515,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   }, []);
 
   const clearEloPoll = useCallback(() => {
-    if (eloPollRef.current) { clearInterval(eloPollRef.current); eloPollRef.current = null; }
+    if (eloPollRef.current) { clearTimeout(eloPollRef.current); eloPollRef.current = null; }
   }, []);
 
   const clearRoundTimers = useCallback(() => {
@@ -718,10 +732,22 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
   useEffect(() => { if (!cameraOn) pushHud({ ...hudCacheRef.current, hintKey: hudCacheRef.current.reps ? hudCacheRef.current.hintKey : 'start_cam' }); }, [cameraOn, pushHud]);
 
-  // Challenge preload + forced exercise
+  // Challenge preload + forced exercise (reuse store list before network)
   useEffect(() => {
     if (mode !== 'challenge' || !chCode) return;
     let alive = true;
+    const local = challengesLiveRef.current.find((c) => c.code === chCode);
+    if (local) {
+      setChallenge(local);
+      setChallengeLoading(false);
+      setChallengeFailed(false);
+      if (isExercise(local.exercise) && local.exercise !== exRef.current) {
+        engineRef.current?.setExercise(local.exercise);
+        setEx(local.exercise);
+        resetLocalCounter(false);
+      }
+      return () => { alive = false; };
+    }
     setChallengeLoading(true);
     setChallengeFailed(false);
     getChallenge(chCode).then((c) => {
@@ -761,6 +787,15 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     if (!next && 'speechSynthesis' in window) window.speechSynthesis.cancel();
     if (next) { unlockAudio(); playTone(880, 1180, 0.08); }
   };
+
+  useEffect(() => {
+    if (!isExercise(search.ex) || search.ex === exRef.current) return;
+    if (roundPhaseRef.current === 'active' || roundPhaseRef.current === 'countdown') return;
+    engineRef.current?.setExercise(search.ex);
+    setEx(search.ex);
+    exRef.current = search.ex;
+    resetLocalCounter(false);
+  }, [search.ex, resetLocalCounter]);
 
   const selectExercise = (nextEx: ExerciseKey) => {
     if (nextEx === ex || roundPhase === 'countdown' || roundPhase === 'active' || searching) return;
@@ -1209,15 +1244,34 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       if (r && (r.waiting || (!r.error && r.applied === false))) {
         let tries = 0;
         clearEloPoll();
-        eloPollRef.current = setInterval(() => {
-          tries++;
-          if (tries > 5) {
-            clearEloPoll();
-            setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+        const delays = [2200, 4200, 6500];
+        const scheduleNext = (delay: number) => {
+          eloPollRef.current = setTimeout(runCheck, delay);
+        };
+        const runCheck = () => {
+          if (unmountedRef.current) return;
+          if (typeof document !== 'undefined' && document.hidden) {
+            scheduleNext(2000);
             return;
           }
-          reportDuel({ ...args, submit: false }).then((pr) => applyServer(pr)).catch(() => {});
-        }, 3000);
+          reportDuel({ ...args, submit: false }).then((pr) => {
+            if (applyServer(pr)) return;
+            tries++;
+            if (tries >= delays.length) {
+              clearEloPoll();
+              setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+              return;
+            }
+            scheduleNext(delays[tries] - delays[tries - 1]);
+          }).catch(() => {
+            tries++;
+            if (tries >= delays.length) {
+              clearEloPoll();
+              setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+            } else scheduleNext(3000);
+          });
+        };
+        scheduleNext(delays[0]);
       } else {
         setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
       }
@@ -1640,11 +1694,13 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     }
     const fromMap = (HINT_TEXTS as Record<string, string>)[hud.hintKey];
     if (fromMap) return fromMap;
-    if (!hud.ready) return 'ГОТОВ — ЗАНИМАЙ ПОЗИЦИЮ: покажи тело сбоку к камере';
+    if (!hud.ready) return 'Займи позицию перед камерой — Огурчик сам подстроится';
     return hud.phase === 'down' ? 'Опускайся под контролем и выжимай вверх' : 'Держи ровную технику, Огурчик считает!';
   }, [hud.hintKey, hud.formIssue, hud.ready, hud.phase, duelLike, roundPhase]);
 
-  const phaseLabel = hud.phase === 'down' || hud.phase === 'lifted' ? 'ВНИЗ' : 'ВВЕРХ';
+  const phaseLabel = ex === 'situp'
+    ? (hud.phase === 'lifted' ? 'СЖАТИЕ' : 'ИСХОДНАЯ')
+    : (hud.phase === 'down' ? 'ВНИЗ' : 'ВВЕРХ');
   const hintGood = hud.hintKey === 'counted' || hud.hintKey === 'ready';
   const hintBannerStyle: React.CSSProperties = hintGood
     ? { background: 'rgba(22, 163, 74, .88)', borderColor: 'rgba(74, 222, 128, .85)', color: '#f0fdf4' }
@@ -1748,6 +1804,37 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         ))}
       </div>
 
+      {ex === 'push' && (
+        <div className="row between mb8" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="small muted" style={{ fontSize: 12 }}>Как стоит телефон:</div>
+          <div className="seg" style={{ flex: '0 1 auto', minWidth: 230, padding: 3 }}>
+            {([['auto', 'Авто'], ['side', 'Сбоку'], ['front', 'Спереди']] as const).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                style={{ fontSize: 12, padding: '5px 10px' }}
+                className={pushView === v ? 'active' : ''}
+                onClick={() => {
+                  setPushView(v);
+                  pushViewRef.current = v;
+                  try { localStorage.setItem('pb_push_view', v); } catch {}
+                  try { (engineRef.current as any)?.setViewMode?.(v); } catch {}
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="small muted" style={{ fontSize: 11.5, width: '100%' }}>
+            {pushView === 'front'
+              ? '«Спереди»: телефон лежит на полу перед головой экраном к тебе — в кадре только плечи, локти и кисти.'
+              : pushView === 'side'
+                ? '«Сбоку»: телефон сбоку от коврика — достаточно плеч, локтей и бёдер, стопы можно не вмещать.'
+                : '«Авто»: Огурчик сам определит ракурс. Если не помещаешься сбоку — положи телефон перед головой и выбери «Спереди».'}
+          </div>
+        </div>
+      )}
+
       {mode === 'free' || mode === 'daily' || mode === 'challenge' ? (
         <div className="row between mb8" style={{ gap: 8 }}>
           <div className="small muted">
@@ -1828,13 +1915,22 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         ref={stageRef}
         className="cam-stage"
         style={{
-          position: 'relative', width: '100%', aspectRatio: '3 / 4', maxHeight: '62dvh',
-          minHeight: 320, background: '#070b14', borderRadius: 24, overflow: 'hidden',
+          position: 'relative', width: '100%', aspectRatio: String(videoAspect || 3 / 4), maxHeight: '62dvh',
+          minHeight: 250, background: '#070b14', borderRadius: 24, overflow: 'hidden',
           border: '1px solid rgba(255,255,255,.09)',
         }}
       >
         <div style={{ position: 'absolute', inset: 0, transform: 'scaleX(-1)' }}>
-          <video ref={videoRef} playsInline muted style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }} />
+          <video
+            ref={videoRef}
+            playsInline
+            muted
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if (v.videoWidth && v.videoHeight) setVideoAspect(v.videoWidth / v.videoHeight);
+            }}
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }}
+          />
           <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
         </div>
 
@@ -1847,7 +1943,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
         {/* Mascot top-right corner, small so torso/elbows stay visible */}
         <div style={{ position: 'absolute', top: 8, right: 10, zIndex: 3, pointerEvents: 'none', background: 'rgba(8,13,24,.55)', borderRadius: 99, padding: 2 }}>
-          <Mascot equipped={profile?.equipped} size={60} mood={hud.reps > 0 && hud.hintKey === 'counted' ? 'hype' : 'happy'} popKey={hud.reps} />
+          <Mascot size={60} mood={hud.reps > 0 && hud.hintKey === 'counted' ? 'hype' : 'happy'} popKey={hud.reps} />
         </div>
 
         {duelLike && roundPhase === 'active' && (
@@ -1868,7 +1964,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           <div style={{ background: 'rgba(8,13,24,.72)', borderRadius: 14, padding: '7px 10px', marginBottom: 8 }}>
             <div className="between" style={{ fontSize: 10, fontWeight: 800, color: '#cbd5e1', marginBottom: 4 }}>
               <span>{!hud.ready && cameraOn ? 'ГОТОВ — ЗАНИМАЙ ПОЗИЦИЮ' : `ФАЗА: ${phaseLabel}`}</span>
-              <span>глубина {hud.depthPct}%</span>
+              <span>{ex === 'situp' ? 'амплитуда' : 'глубина'} {hud.depthPct}%</span>
             </div>
             <div className="bar bar-blue" style={{ height: 9 }}><i style={{ width: `${hud.depthPct}%` }} /></div>
           </div>
@@ -1880,7 +1976,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         {/* Loading model / camera overlay */}
         {(camStatus === 'model' || camStatus === 'camera') && (
           <div className="center" style={{ position: 'absolute', inset: 0, zIndex: 5, background: 'rgba(7,11,20,.86)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-            <div style={{ animation: 'pbPulseSoft 1.1s ease-in-out infinite' }}><Mascot equipped={profile?.equipped} size={120} mood="hype" /></div>
+            <div style={{ animation: 'pbPulseSoft 1.1s ease-in-out infinite' }}><Mascot size={120} mood="hype" /></div>
             <div className="bold mt12" style={{ fontSize: 17 }}>{camStatus === 'model' ? 'Загружаю модель зрения Огурчика…' : 'Включаю камеру…'}</div>
             <div className="small muted mt8">Первый запуск занимает 3–8 секунд. Видео обрабатывается только на твоём телефоне.</div>
           </div>
@@ -1917,7 +2013,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           <div className="card" style={{ padding: 14, borderColor: camError ? 'rgba(239,68,68,.55)' : undefined }}>
             <div className="row between" style={{ gap: 10 }}>
               <div className="row" style={{ gap: 10 }}>
-                <Mascot equipped={profile?.equipped} size={56} mood={camError ? 'sad' : 'happy'} />
+                <Mascot size={56} mood={camError ? 'sad' : 'happy'} />
                 <div>
                   <div className="bold">{camError ? 'Камера не включилась' : 'Готов тренироваться?'}</div>
                   <div className="small muted">{camError || (hud.reps > 0 ? `Уже на счету ${hud.reps} повторений — они сохранены` : 'Огурчик включит камеру и будет считать за тебя')}</div>
@@ -1932,7 +2028,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
         {mode === 'ranked' && !searching && !oppConnected && !roundBusy && !duelResult && (
           <div className="card center" style={{ padding: 16, borderColor: 'rgba(251,191,36,.4)' }}>
-            <Mascot equipped={profile?.equipped} size={116} mood="hype" line="Готов к честному бою на рейтинг? Камера следит за техникой — побеждает сильнейший!" />
+            <Mascot size={116} mood="hype" line="Готов к честному бою на рейтинг? Камера следит за техникой — побеждает сильнейший!" />
             <div className="h2 mt8">Рейтинговый матч · {SHORT_EX[ex]}</div>
             <div className="small muted mt8">Твой рейтинг: {myElo} ELO{tier ? ` · ${tier.name}` : ''}</div>
             {camError && !cameraOn && <div className="small mt8" style={{ color: '#fca5a5' }}>{camError}</div>}
@@ -2011,7 +2107,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       {searching && (
         <div className="card mt12" style={{ borderColor: 'rgba(251,191,36,.45)', background: 'rgba(28,34,52,.94)' }}>
           <div className="row" style={{ gap: 14 }}>
-            <div style={{ animation: 'pbPulseSoft 1s ease-in-out infinite', flexShrink: 0 }}><Mascot equipped={profile?.equipped} size={92} mood="hype" /></div>
+            <div style={{ animation: 'pbPulseSoft 1s ease-in-out infinite', flexShrink: 0 }}><Mascot size={92} mood="hype" /></div>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div className="bold" style={{ fontSize: 16 }}>Ищем соперника твоего уровня…</div>
               <div className="small muted mt8">Прошло {searchElapsed} с · попытка {searchAttempt + 1}</div>
@@ -2024,7 +2120,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
       {mode === 'ranked' && !searching && oppConnected && !roundBusy && !duelResult && (
         <div className="card mt12 center">
-          <Mascot equipped={profile?.equipped} size={96} mood="hype" line={`Соперник найден: ${oppName}`} />
+          <Mascot size={96} mood="hype" line={`Соперник найден: ${oppName}`} />
           <div className="bold mt8">Соперник найден: {oppName}{oppElo ? ` · ELO ${oppElo}` : ''}</div>
           <div className="small muted mt8">{isHostInRound ? 'Раунд стартует автоматически, когда камера включена.' : 'Ты в роли гостя — создатель комнаты запустит раунд.'}</div>
         </div>
@@ -2033,7 +2129,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       {/* Free / daily / challenge result modal */}
       {finishOpen && summary && (
         <ModalShell>
-          <Mascot equipped={profile?.equipped} size={150} mood={finalMascot.mood} line={finalMascot.line} />
+          <Mascot size={150} mood={finalMascot.mood} line={finalMascot.line} />
           <h2 className="h1 mt12">
             {summary.reps === 0 ? 'Пока 0 повторений' : mode === 'challenge' ? (summary.reps > targetReps ? 'Победа в вызове!' : summary.reps === targetReps ? 'Ничья в вызове!' : 'Вызов не покорился') : 'Подход засчитан!'}
           </h2>
@@ -2192,7 +2288,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       {/* Duel / ranked result modal */}
       {duelResult && (
         <ModalShell>
-          <Mascot equipped={profile?.equipped} size={150} mood={duelResult.outcome === 'win' ? 'hype' : duelResult.outcome === 'lose' ? 'sad' : 'happy'} line={duelResult.title} />
+          <Mascot size={150} mood={duelResult.outcome === 'win' ? 'hype' : duelResult.outcome === 'lose' ? 'sad' : 'happy'} line={duelResult.title} />
           <h2 className="h1 mt12" style={{ color: duelResult.outcome === 'win' ? '#4ade80' : duelResult.outcome === 'lose' ? '#fca5a5' : '#fcd34d' }}>{duelResult.title}</h2>
           <div className="small muted mt8">{duelResult.subtitle}</div>
 

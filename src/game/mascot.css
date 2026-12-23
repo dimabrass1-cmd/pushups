@@ -29,16 +29,7 @@
   -webkit-user-drag: none;
 }
 
-.mascot-svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  overflow: visible;
-}
-
-/* Настроения (анимируют .mascot-sprite — базовая картинка и SVG всегда движутся вместе) */
+/* Настроения (анимируют базовую картинку через .mascot-sprite) */
 .mascot-sprite.mood-idle {
   animation: mascot-breathe 2.8s ease-in-out infinite;
 }
@@ -96,40 +87,8 @@
   0% { transform: scale(1, 1) translateY(0); }
   22% { transform: scale(1.1, 0.9) translateY(3px); }
   55% { transform: scale(0.94, 1.08) translateY(-20px); }
-  82% { transform: scale(1.04, 0.96) translateY(0); }
+  82% { transform: scale(1, 1) translateY(0); }
   100% { transform: scale(1, 1) translateY(0); }
-}
-
-/* Лёгкая жизнь аур и питомцев (только opacity — не конфликтует с SVG transform-атрибутами) */
-.mascot-aura-fire {
-  animation: mascot-aura-flicker 0.9s ease-in-out infinite;
-}
-
-.mascot-aura-neon {
-  animation: mascot-aura-pulse 2.2s ease-in-out infinite;
-}
-
-.mascot-aura-storm {
-  animation: mascot-aura-storm 1.3s steps(2, end) infinite;
-}
-
-.mascot-aura-gold {
-  animation: mascot-aura-pulse 3s ease-in-out infinite;
-}
-
-@keyframes mascot-aura-flicker {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.86; }
-}
-
-@keyframes mascot-aura-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.8; }
-}
-
-@keyframes mascot-aura-storm {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.78; }
 }
 
 /* Пузырь реплики над квадратом персонажа */
@@ -190,10 +149,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .mascot-sprite,
-  .mascot-aura-fire,
-  .mascot-aura-neon,
-  .mascot-aura-storm,
-  .mascot-aura-gold,
   .mascot-line {
     animation: none !important;
   }

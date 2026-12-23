@@ -1,34 +1,43 @@
 // Pure, deterministic pose-based rep counter state machine.
-// Uses worldLandmarks (meters, isotropic) for joint angles and body geometry, normalized landmarks for framing visibility.
+// Joint angles come from worldLandmarks (meters, gravity-aligned y-down).
+// Horizontal ground distance always uses hypot(dx, dz) so front/axial views are not mistaken for standing.
 
 export const DEFAULT_CFG = {
   push: {
-    upAngle: 148,        // elbow extension to leave bottom / count rep
-    downAngle: 94,       // elbow flexion required at bottom
-    bottomBand: 8,       // angle window around downAngle for valid bottom time
-    bottomHoldMs: 110,   // minimum accumulated time near bottom
-    minRepIntervalMs: 470,
-    pauseResetMs: 9000,  // idle gap that ends a continuous set for bestSet
-    maxBodyTiltDeg: 38,  // shoulder-hip line angle vs horizontal floor (plank ~5-20 deg)
-    minHipInteriorDeg: 142, // shoulder-hip-ankle interior angle (180 = straight plank)
+    upAngle: 146,          // arm extension to arm at setup
+    topRefMin: 150,        // clamp adaptive extended-elbow reference
+    downDropFromTop: 40,   // bottom threshold = topRef - 40 ...
+    downMinAngle: 100,
+    downMaxAngle: 116,     // ... capped at 116 deg (catches real ROM without demanding chest-to-floor 94)
+    exitFromTop: 18,       // return above topRef - 18 finishes a down phase
+    minDownPhaseMs: 240,   // descent+bottom time must be real, not a 1-frame spike
+    minRepIntervalMs: 460,
+    pauseResetMs: 10000,
+    maxBodyTiltDeg: 46,    // shoulder-hip line elevation vs floor; standing ~75-90 deg rejected
+    uprightDisarmMs: 380,
+    dropoutResetMs: 900,
+    minHipInteriorDeg: 142,
   },
   squat: {
-    upKnee: 156,         // standing extension
-    downKnee: 115,       // knee angle needed at bottom
-    minDropRatio: 0.15,  // hip vertical drop as fraction of standing leg length
-    bottomHoldMs: 100,
-    minRepIntervalMs: 620,
+    upKnee: 148,
+    enterDropDeg: 34,      // enter 'down' when knee drops this far below standing reference
+    exitRiseDeg: 18,       // leave 'down' when knee returns within this margin of standing reference
+    depthDropDeg: 38,      // rep credited only if knee dropped at least this far below standing ref
+    minDropRatio: 0.15,    // hip vertical drop relative to torso length in frame
+    minDownPhaseMs: 240,
+    minRepIntervalMs: 540,
     pauseResetMs: 10000,
+    dropoutResetMs: 900,
   },
   situp: {
-    downTorsoFloor: 20,  // torso elevation from floor to count as lying back down
-    upTorsoFloor: 36,    // trunk elevation above floor required at top of crunch/situp
-    flexDropDeg: 22,     // hip flexion angle drop vs lying baseline required (prevents fake via camera tilt)
-    minKneeAngle: 45,    // knees must stay bent
-    maxKneeAngle: 135,
-    bottomHoldMs: 90,    // minimum time held in lifted position
-    minRepIntervalMs: 560,
+    readyMaxTorsoFloor: 20, // lying posture baseline must be below this to arm (sitting is 45-85)
+    upEnterLift: 9.5,       // trunk elevation gain above adaptive lying baseline to enter 'lifted'
+    downExitLift: 4.5,      // return close to lying baseline to finish crunch (not forced to 0)
+    minPeakLift: 10,        // minimum peak lift above baseline to credit rep (tiny 9-deg twitches rejected)
+    minLiftSpanMs: 160,     // time spent above downExitLift
+    minRepIntervalMs: 540,
     pauseResetMs: 10000,
+    dropoutResetMs: 900,
   },
 };
 
@@ -46,6 +55,11 @@ function vis(p, min = 0.5) {
   return !!p && Number.isFinite(p.x) && Number.isFinite(p.y) && (p.visibility ?? 1) >= min;
 }
 
+function meanFinite(arr) {
+  const f = arr.filter(Number.isFinite);
+  return f.length ? f.reduce((s, v) => s + v, 0) / f.length : NaN;
+}
+
 function median(arr) {
   if (!arr.length) return NaN;
   const s = [...arr].sort((a, b) => a - b);
@@ -54,9 +68,28 @@ function median(arr) {
 
 export class RepEngine {
   constructor(exercise = 'push', overrides = {}) {
+    this.overrides = overrides || {};
     this.exercise = exercise;
-    this.cfg = { ...DEFAULT_CFG[exercise], ...overrides };
+    this.cfg = { ...DEFAULT_CFG[exercise], ...this.overrides };
+    this.viewMode = 'auto'; // push camera placement: 'auto' | 'side' | 'front'
+    this.resolvedView = 'side';
     this.reset(false);
+  }
+
+  setViewMode(mode) {
+    const m = mode === 'side' || mode === 'front' ? mode : 'auto';
+    this.viewMode = m;
+    this._viewSwitchFrames = 0;
+    if (m !== 'auto') {
+      this.resolvedView = m;
+      if (this.exercise === 'push') {
+        this.ready = false;
+        this.readyFrames = 0;
+        this.phase = 'up';
+        this.buf = [];
+        this.smoothA = null;
+      }
+    }
   }
 
   setExercise(ex) {
@@ -73,432 +106,554 @@ export class RepEngine {
     this.bestSet = 0;
     this.lastRepTs = 0;
     this.lastFrameTs = 0;
-    this.side = 1; // 1 = left, 0 = right — choose best at calibration, stick with hysteresis
-    this.sideLockFrames = 0;
-    this.altSideFrames = 0;
+    this.side = 1;
     this.readyFrames = 0;
     this.ready = false;
-    this.phase = 'up'; // 'up' | 'down' (for push/squat) | 'lying' | 'lifted' (for situp)
+    this.phase = 'up';
     this.buf = [];
     this.smoothA = null;
-    this.bottomAccumMs = 0;
-    this.liftAccumMs = 0;
-    this.minSeenAngle = 180;
-    this.maxDropSeen = 0;
-    this.standHipY = null;
-    this.standLegLen = null;
-    this.lieHipFlex = null;
+    this.smoothMap = {};
     this.formOkAtBottom = true;
     this.lastCue = '';
     this.hintKey = 'start_cam';
     this.depthPct = 0;
     this.formIssue = null;
-    this.formOkCount = 0;
     this.goodReps = 0;
-    this.lastElbow = null;
+    this.quality = 100;
+    this.minSeenAngle = 180;
+    this.maxDropSeen = 0;
+    this.maxLiftSeen = 0;
+    this.minHipAngleSeen = 180;
+    this.downStartTs = 0;
+    this.liftStartTs = 0;
+    this.standHipY = null;
+    this.standTorsoLen = null;
+    this.standKnee = null;
+    this.standHipAngle = null;
+    this.topRef = DEFAULT_CFG.push.topRefMin + 10;
+    this.baseFloor = null;
+    this.lieHipFlex = null;
+    this.uprightMs = 0;
+    this.dropSinceMs = 0;
+    this.dropSinceTs = 0;
+    this._viewSwitchFrames = 0;
     this._repEvents = 0;
     return emit ? this.summary() : undefined;
   }
 
-  _visOk(lm, idxs, min = 0.5) {
-    for (const i of idxs) if (!vis(lm[i], min)) return false;
+  _smooth(key, raw, alpha = 0.55) {
+    if (!Number.isFinite(raw)) return NaN;
+    const st = this.smoothMap[key] || { buf: [], val: null };
+    st.buf.push(raw);
+    if (st.buf.length > 3) st.buf.shift();
+    const med = median(st.buf);
+    const a = st.val === null ? 1 : (Math.abs(med - st.val) > 16 ? 0.8 : alpha);
+    st.val = st.val === null ? med : st.val * (1 - a) + med * a;
+    this.smoothMap[key] = st;
+    this.smoothA = st.val;
+    return st.val;
+  }
+
+  _noteMissing(nowMs, cfg) {
+    if (!this.dropSinceTs) this.dropSinceTs = nowMs;
+    if (this.ready && nowMs - this.dropSinceTs > (cfg.dropoutResetMs || 900)) {
+      this.ready = false;
+      this.readyFrames = 0;
+      this.dropSinceTs = 0;
+      return true;
+    }
+    return false;
+  }
+
+  _touchPresent() {
+    this.dropSinceTs = 0;
+  }
+
+  _emit(repExtra, nowMs, out, cfg) {
+    if (this.lastRepTs && nowMs - this.lastRepTs < cfg.minRepIntervalMs) return false;
+    if (this.lastRepTs && nowMs - this.lastRepTs > cfg.pauseResetMs) this.curSet = 0;
+    this.curSet = this.curSet === 0 ? 1 : this.curSet + 1;
+    this.reps += 1;
+    this.bestSet = Math.max(this.bestSet, this.curSet);
+    this.goodReps += 1;
+    this.lastRepTs = nowMs;
+    this._repEvents += 1;
+    const ev = { type: 'rep', reps: this.reps, bestSet: this.bestSet, ts: nowMs, ...repExtra };
+    out.repEvent = ev;
     return true;
   }
 
-  // Choose most visible coherent side; avoid mid-set flapping.
-  _selectSide(lm, w, ex, frameMs) {
-    const score = (side) => {
-      const s = side === 0 ? [12, 14, 16, 24, 26, 28] : [11, 13, 15, 23, 25, 27];
-      let sum = 0;
-      for (const idx of s) sum += lm[idx]?.visibility ?? 0;
-      if (ex === 'push') {
-        // push needs shoulder, elbow, wrist, hip visible (ankle/knee helpful for plank line)
-        if (!this._visOk(lm, s.slice(0, 4), 0.5)) return 0;
-        return sum + ((vis(lm[side === 0 ? 28 : 27], 0.45) ? 0.4 : 0) + (vis(lm[side === 0 ? 26 : 25], 0.45) ? 0.3 : 0));
-      }
-      if (ex === 'squat') {
-        if (!this._visOk(lm, s, 0.35)) return 0;
-        return sum;
-      }
-      // situp: shoulder, hip, knee (+ankle useful)
-      if (!this._visOk(lm, [s[0], s[3], s[4]], 0.5)) return 0;
-      return sum;
-    };
-    const sL = score(1), sR = score(0);
-    if (sL === 0 && sR === 0) return -1;
-    if (!this.ready) {
-      if (sR > sL) this.side = 0;
-      else if (sL > 0) this.side = 1;
-      return this.side;
-    }
-    // mid-set: only switch if current side lost visibility completely and other is strong for 15 frames
-    const curScore = this.side === 1 ? sL : sR;
-    const otherScore = this.side === 1 ? sR : sL;
-    if (curScore === 0 && otherScore > 0) {
-      this.altSideFrames += frameMs;
-      if (this.altSideFrames > 700) {
-        this.side = 1 - this.side;
-        this.altSideFrames = 0;
-        this.ready = false;
-        this.readyFrames = 0;
-      }
-    } else {
-      this.altSideFrames = 0;
-    }
-    return this.side;
+  _pushSignal(lm, w) {
+    const arm = (s, e, wr) => (vis(lm[s], 0.45) && vis(lm[e], 0.45) && vis(lm[wr], 0.45))
+      ? angle3(w[s], w[e], w[wr]) : NaN;
+    const eL = arm(11, 13, 15);
+    const eR = arm(12, 14, 16);
+    const aL = Number.isFinite(eL) ? (lm[11].visibility + lm[13].visibility + lm[15].visibility) : 0;
+    const aR = Number.isFinite(eR) ? (lm[12].visibility + lm[14].visibility + lm[16].visibility) : 0;
+    if (aL || aR) this.side = aL >= aR ? 1 : 0;
+    return meanFinite([eL, eR]);
   }
 
-  _filterAngle(raw, nowMs, dtMs) {
-    if (!Number.isFinite(raw)) return NaN;
-    this.buf.push(raw);
-    if (this.buf.length > 3) this.buf.shift();
-    const med = median(this.buf);
-    const alpha = this.smoothA === null ? 1 : (Math.abs(med - this.smoothA) > 15 ? 0.78 : 0.55);
-    this.smoothA = this.smoothA === null ? med : this.smoothA * (1 - alpha) + med * alpha;
-    this.lastFrameTs = nowMs;
-    void dtMs;
-    return this.smoothA;
+  _pushBodyTilt(lm, w) {
+    const lOk = vis(lm[11], 0.35) && vis(lm[23], 0.35);
+    const rOk = vis(lm[12], 0.35) && vis(lm[24], 0.35);
+    let s = null, h = null;
+    if (lOk && rOk) {
+      s = { x: (w[11].x + w[12].x) / 2, y: (w[11].y + w[12].y) / 2, z: (w[11].z || 0) + (w[12].z || 0) };
+      h = { x: (w[23].x + w[24].x) / 2, y: (w[23].y + w[24].y) / 2, z: ((w[23].z || 0) + (w[24].z || 0)) };
+    } else if (lOk) { s = w[11]; h = w[23]; }
+    else if (rOk) { s = w[12]; h = w[24]; }
+    if (!s || !h) return NaN;
+    const horiz = Math.hypot(s.x - h.x, (s.z || 0) - (h.z || 0));
+    return Math.atan2(Math.abs(s.y - h.y), horiz + 1e-5) * 180 / Math.PI;
+  }
+
+  _detectPushView(lm, w, dtMs) {
+    if (this.viewMode !== 'auto') return this.viewMode;
+    const midS = {
+      x: (lm[11].x + lm[12].x) / 2, y: (lm[11].y + lm[12].y) / 2,
+    };
+    const midH = {
+      x: (lm[23].x + lm[24].x) / 2, y: (lm[23].y + lm[24].y) / 2,
+    };
+    const shSep = Math.hypot(lm[11].x - lm[12].x, lm[11].y - lm[12].y);
+    const torsoImg = Math.hypot(midS.x - midH.x, midS.y - midH.y) || 1e-4;
+    const shSepTorso = shSep / torsoImg;
+    const dx = Math.abs(w[24].x - w[12].x);
+    const dz = Math.abs((w[24].z || 0) - (w[12].z || 0));
+    const frontCandidate = shSepTorso > 0.88 || (dz > dx * 2.1 && shSepTorso > 0.45);
+    const want = frontCandidate ? 'front' : 'side';
+    if (want !== this.resolvedView && this.phase !== 'down') {
+      this._viewSwitchFrames += dtMs;
+      if (this._viewSwitchFrames > 320) {
+        this.resolvedView = want;
+        this._viewSwitchFrames = 0;
+      }
+    } else {
+      this._viewSwitchFrames = 0;
+    }
+    return this.resolvedView;
   }
 
   pushFrame(lm, w, nowMs, aspect = 4 / 3) {
     const dtMs = this.lastFrameTs ? Math.min(200, Math.max(1, nowMs - this.lastFrameTs)) : 33;
+    this.lastFrameTs = nowMs;
     const out = {
       reps: this.reps, bestSet: this.bestSet, curSet: this.curSet, phase: this.phase, ready: this.ready,
       depthPct: this.depthPct, cue: this.lastCue, hintKey: this.hintKey, formIssue: null, formOk: true,
-      angle: null, side: this.side, repEvent: null, qualityPct: this.qualityPct(),
+      angle: this.smoothA, side: this.side, repEvent: null, qualityPct: this.qualityPct(),
+    };
+    const syncOut = () => {
+      out.reps = this.reps; out.bestSet = this.bestSet; out.curSet = this.curSet;
+      out.phase = this.phase; out.ready = this.ready; out.depthPct = this.depthPct;
+      out.hintKey = this.hintKey; out.qualityPct = this.qualityPct();
+      return out;
     };
     if (!lm || !w || lm.length < 29 || w.length < 29) {
       this.hintKey = 'body_not_found';
-      out.hintKey = this.hintKey; out.formOk = false; out.formIssue = 'frame';
-      return out;
+      out.formOk = false; out.formIssue = 'frame';
+      return syncOut();
     }
 
     const ex = this.exercise;
-    const side = this._selectSide(lm, w, ex, dtMs);
-    if (side < 0) {
-      this.ready = false; this.readyFrames = 0;
-      this.hintKey = ex === 'push' ? 'push_show_upper' : ex === 'squat' ? 'squat_show_legs' : 'situp_show_body';
-      out.hintKey = this.hintKey; out.formOk = false; out.formIssue = 'frame';
-      out.reps = this.reps; out.bestSet = this.bestSet; out.phase = this.phase; out.ready = false;
-      return out;
-    }
-    const idx = side === 0
-      ? { s: 12, e: 14, w: 16, h: 24, k: 26, a: 28, os: 11 }
-      : { s: 11, e: 13, w: 15, h: 23, k: 25, a: 27, os: 12 };
+    if (ex === 'push') return this._push(lm, w, nowMs, dtMs, aspect, out, syncOut);
+    if (ex === 'squat') return this._squat(lm, w, nowMs, dtMs, aspect, out, syncOut);
+    return this._situp(lm, w, nowMs, dtMs, out, syncOut);
+  }
 
+  _push(lm, w, nowMs, dtMs, aspect, out, syncOut) {
     const cfg = this.cfg;
-    const failForm = (issue, key) => {
+    const rawElbow = this._pushSignal(lm, w);
+    if (!Number.isFinite(rawElbow)) {
+      const dropped = this._noteMissing(nowMs, cfg);
+      out.formIssue = dropped ? 'frame' : null;
+      out.formOk = dropped;
+      this.hintKey = 'push_show_upper';
+      return syncOut();
+    }
+    this._touchPresent();
+    const view = this._detectPushView(lm, w, dtMs);
+    const a = this._smooth('pushElbow', rawElbow, 0.55);
+    out.angle = a; out.side = this.side;
+
+    // Body elevation relative to floor (works for side and front/axial orientation alike)
+    const bodyTilt = this._pushBodyTilt(lm, w);
+    if (Number.isFinite(bodyTilt) && bodyTilt > cfg.maxBodyTiltDeg) {
+      this.uprightMs += dtMs;
+      if (this.uprightMs > cfg.uprightDisarmMs) {
+        this.ready = false; this.readyFrames = 0;
+      }
+      this.phase = this.phase === 'down' ? 'down' : 'up';
+      out.formIssue = 'body_vertical'; out.formOk = false;
+      this.hintKey = 'lie_plank';
+      this.depthPct = 0;
+      out.depthPct = 0;
+      return syncOut();
+    }
+    this.uprightMs = 0;
+
+    // Hip line check only in side view and only when hip + support point visible; never kicks out of ready mid-set
+    let hipIssue = null;
+    if (view === 'side') {
+      const idxH = this.side === 1 ? 23 : 24;
+      const idxS = this.side === 1 ? 11 : 12;
+      const idxK = this.side === 1 ? 25 : 26;
+      const idxA = this.side === 1 ? 27 : 28;
+      const useKnee = !vis(lm[idxA], 0.38) && vis(lm[idxK], 0.38);
+      const supIdx = useKnee ? idxK : idxA;
+      if (vis(lm[idxS], 0.35) && vis(lm[idxH], 0.35) && vis(lm[supIdx], 0.38)) {
+        const interior = angle3(w[idxS], w[idxH], w[supIdx]);
+        if (Number.isFinite(interior) && interior < cfg.minHipInteriorDeg) {
+          const hipSagDown = w[idxH].y > (w[idxS].y + w[supIdx].y) / 2 + 0.025;
+          hipIssue = hipSagDown ? 'hip_sag' : 'hip_pike';
+        }
+      }
+    }
+    if (hipIssue) {
+      this.formOkAtBottom = false;
+      out.formIssue = hipIssue;
       out.formOk = false;
-      out.formIssue = issue;
-      out.hintKey = key;
-      out.phase = this.phase;
-      out.ready = this.ready;
-      out.reps = this.reps;
-      out.bestSet = this.bestSet;
-      out.angle = this.smoothA;
-      out.depthPct = this.depthPct;
-    };
-
-    if (ex === 'push') {
-      const torsoWorld = Math.hypot(w[idx.s].x - w[idx.h].x, w[idx.s].y - w[idx.h].y);
-      if (torsoWorld < 0.15) { failForm('frame', 'move_closer'); return out; }
-      // Facing camera check: shoulder separation in image vs torso length
-      const shSep = Math.hypot(lm[idx.s].x - lm[idx.os].x, lm[idx.s].y - lm[idx.os].y);
-      const torsoImg = Math.hypot(lm[idx.s].x - lm[idx.h].x, (lm[idx.s].y - lm[idx.h].y)) || 1e-4;
-      if (shSep / torsoImg > 0.62) { this.ready = false; this.readyFrames = 0; failForm('turn_side', 'turn_side_push'); return out; }
-
-      // Body must be roughly horizontal (plank), not standing upright bending elbows in the air
-      const bodyTilt = Math.atan2(Math.abs(w[idx.h].y - w[idx.s].y), Math.abs(w[idx.h].x - w[idx.s].x) + 1e-5) * 180 / Math.PI;
-      if (bodyTilt > cfg.maxBodyTiltDeg) { this.ready = false; this.readyFrames = 0; failForm('body_vertical', 'lie_plank'); return out; }
-
-      // Plank straightness: shoulder - hip - support point (ankle preferred, knee fallback for knee-pushups)
-      const useKnee = !vis(w[idx.a], 0.4) && vis(w[idx.k], 0.45);
-      const sup = useKnee ? w[idx.k] : w[idx.a];
-      let plankInterior = 180;
-      if (sup && Number.isFinite(sup.y)) {
-        plankInterior = angle3(w[idx.s], w[idx.h], sup);
-        const hipSagDown = w[idx.h].y > (w[idx.s].y + sup.y) / 2 + 0.025;
-        if (Number.isFinite(plankInterior) && plankInterior < cfg.minHipInteriorDeg) {
-          if (this.ready) {
-            this.formOkAtBottom = false;
-            const ik = hipSagDown ? 'hip_sag' : 'hip_pike';
-            if (plankInterior < cfg.minHipInteriorDeg - 10) {
-              this.ready = false; this.readyFrames = 0;
-              failForm(ik, ik);
-              return out;
-            }
-            out.formIssue = ik;
-            out.formOk = false;
-          } else {
-            this.ready = false; this.readyFrames = 0;
-            failForm(hipSagDown ? 'hip_sag' : 'hip_pike', hipSagDown ? 'hip_sag' : 'hip_pike');
-            return out;
-          }
-        } else {
-          out.formOk = true;
-        }
-      }
-
-      const rawElbow = angle3(w[idx.s], w[idx.e], w[idx.w]);
-      const a = this._filterAngle(rawElbow, nowMs, dtMs);
-      if (!Number.isFinite(a)) { failForm('frame', 'push_show_upper'); return out; }
-      this.lastElbow = a;
-      out.angle = a;
-      const span = Math.max(1, cfg.upAngle - cfg.downAngle);
-      this.depthPct = Math.round(Math.max(0, Math.min(100, ((cfg.upAngle - a) / span) * 100)));
-      out.depthPct = this.depthPct;
-
-      // Position calibration at start: full extension top position
       if (!this.ready) {
+        this.hintKey = hipIssue;
         this.depthPct = 0; out.depthPct = 0;
-        if (a >= cfg.upAngle - 4 && plankInterior >= cfg.minHipInteriorDeg) {
-          this.readyFrames++;
-          if (this.readyFrames >= 4) {
-            this.ready = true;
-            this.phase = 'up';
-            this.minSeenAngle = a;
-            this.buf = [a]; this.smoothA = a;
-            this.hintKey = 'ready';
-            out.hintKey = 'ready'; out.ready = true; out.formOk = true;
-            return out;
-          }
-        } else {
-          this.readyFrames = 0;
-        }
-        this.hintKey = a < cfg.upAngle - 4 ? 'extend_top' : 'hold_still';
-        out.hintKey = this.hintKey; out.ready = false;
-        return out;
+        return syncOut();
       }
-
-      // Active counting state machine
-      if (this.lastRepTs && nowMs - this.lastRepTs > cfg.pauseResetMs && this.curSet > 0) {
-        this.curSet = 0; // continuous set paused; bestSet already recorded
-      }
-      out.formOk = out.formIssue === null && this.formOkAtBottom;
-
-      if (this.phase === 'up') {
-        this.formOkAtBottom = out.formOk && (this.formIssue === null);
-        if (a <= cfg.downAngle) {
-          this.phase = 'down';
-          this.bottomAccumMs = dtMs;
-          this.minSeenAngle = a;
-          out.phase = 'down';
-          this.hintKey = 'push_up_now';
-          out.hintKey = this.hintKey;
-        } else {
-          this.hintKey = a < cfg.downAngle + 28 ? 'lower_more' : 'down';
-          out.hintKey = this.hintKey;
-        }
-      } else { // down
-        this.minSeenAngle = Math.min(this.minSeenAngle, a);
-        if (a <= cfg.downAngle + cfg.bottomBand) this.bottomAccumMs += dtMs;
-        if (out.formIssue) this.formOkAtBottom = false;
-          const bottomValid = this.formOkAtBottom && this.minSeenAngle <= cfg.downAngle && this.bottomAccumMs >= cfg.bottomHoldMs;
-        out.formOk = out.formOk && this.formOkAtBottom;
-        if (a >= cfg.upAngle) {
-          // Returned to full top
-          if (bottomValid && nowMs - this.lastRepTs >= cfg.minRepIntervalMs) {
-            if (this.curSet === 0 && this.lastRepTs === 0) this.curSet = 1;
-            else if (this.lastRepTs && nowMs - this.lastRepTs > cfg.pauseResetMs) this.curSet = 1;
-            else this.curSet += 1;
-            this.reps += 1;
-            this.bestSet = Math.max(this.bestSet, this.curSet);
-            if (out.formOk) this.goodReps += 1;
-            this.lastRepTs = nowMs;
-            out.repEvent = { type: 'rep', reps: this.reps, bestSet: this.bestSet, ts: nowMs };
-            this.hintKey = 'counted';
-          } else if (!bottomValid) {
-            this.hintKey = this.minSeenAngle > cfg.downAngle ? 'lower_more' : 'slow_bottom';
-          } else {
-            this.hintKey = 'too_fast';
-          }
-          this.phase = 'up';
-          this.bottomAccumMs = 0;
-          this.minSeenAngle = a;
-          out.phase = 'up';
-          out.hintKey = this.hintKey;
-        } else {
-          this.hintKey = 'push_up_now';
-          out.hintKey = this.hintKey;
-        }
-      }
-      if (out.formIssue && this.hintKey !== 'counted') out.hintKey = out.formIssue === 'hip_sag' ? 'hip_sag' : 'hip_pike';
-      this.hintKey = out.hintKey;
-      out.reps = this.reps; out.bestSet = this.bestSet; out.qualityPct = this.qualityPct();
-      return out;
     }
 
-    if (ex === 'squat') {
-      const aL = angle3(w[idx.h], w[idx.k], w[idx.a]);
-      const knee = this._filterAngle(aL, nowMs, dtMs);
-      if (!Number.isFinite(knee)) { failForm('frame', 'squat_show_legs'); return out; }
-      // Depth check via hip vertical position in image vs leg length (robust to camera angle)
-      const legLenImg = Math.hypot(lm[idx.h].x - lm[idx.k].x, lm[idx.h].y - lm[idx.k].y) + Math.hypot(lm[idx.k].x - lm[idx.a].x, lm[idx.k].y - lm[idx.a].y);
-      const hipY = (lm[23].y + lm[24].y) / 2;
-      if (legLenImg < 0.12) { this.ready = false; this.readyFrames = 0; failForm('too_close', 'step_back_full'); return out; }
-      out.angle = knee;
-
-      if (!this.ready) {
-        this.hintKey = knee >= cfg.upKnee - 6 ? 'hold_still' : 'stand_straight';
-        if (knee >= cfg.upKnee - 6) {
-          this.readyFrames++;
-          if (this.readyFrames >= 4) {
-            this.ready = true;
-            this.standHipY = hipY;
-            this.standLegLen = legLenImg;
-            this.phase = 'up';
-            this.maxDropSeen = 0;
-            this.hintKey = 'ready';
-            out.ready = true; out.hintKey = 'ready';
-            return out;
-          }
-        } else this.readyFrames = 0;
-        out.ready = false; out.hintKey = this.hintKey;
-        return out;
-      }
-
-      if (this.lastRepTs && nowMs - this.lastRepTs > cfg.pauseResetMs && this.curSet > 0) this.curSet = 0;
-      // Track standing hip baseline slowly to compensate sway (only near top & high drop stability)
-      let dropRatio = (hipY - this.standHipY) / (this.standLegLen || legLenImg);
-      this.depthPct = Math.round(Math.max(0, Math.min(100, (dropRatio / 0.32) * 100)));
-      out.depthPct = this.depthPct;
-
-      if (this.phase === 'up') {
-        if (dropRatio < 0.03 && knee > 155) {
-          this.standHipY = this.standHipY * 0.96 + hipY * 0.04;
-        }
-        dropRatio = (hipY - this.standHipY) / (this.standLegLen || legLenImg);
-        if (knee <= cfg.downKnee && dropRatio >= cfg.minDropRatio * 0.75) {
-          this.phase = 'down';
-          this.bottomAccumMs = dtMs;
-          this.maxDropSeen = dropRatio;
-          this.minSeenAngle = knee;
-          this.hintKey = 'stand_up_now';
-        } else {
-          this.hintKey = knee < 145 && dropRatio < cfg.minDropRatio ? 'squat_lower' : 'squat_down';
-        }
-      } else {
-        this.maxDropSeen = Math.max(this.maxDropSeen, dropRatio);
-        this.minSeenAngle = Math.min(this.minSeenAngle, knee);
-        if (knee <= cfg.downKnee + 10 && dropRatio >= cfg.minDropRatio * 0.6) this.bottomAccumMs += dtMs;
-        if (knee >= cfg.upKnee && dropRatio <= 0.075) {
-          const depthOk = this.minSeenAngle <= cfg.downKnee + 4 && this.maxDropSeen >= cfg.minDropRatio * 0.85 && this.bottomAccumMs >= cfg.bottomHoldMs;
-          if (depthOk && nowMs - this.lastRepTs >= cfg.minRepIntervalMs) {
-            if (this.curSet === 0 || (this.lastRepTs && nowMs - this.lastRepTs > cfg.pauseResetMs)) this.curSet = 1;
-            else this.curSet += 1;
-            this.reps += 1;
-            this.bestSet = Math.max(this.bestSet, this.curSet);
-            this.goodReps += 1;
-            this.lastRepTs = nowMs;
-            out.repEvent = { type: 'rep', reps: this.reps, bestSet: this.bestSet, ts: nowMs };
-            this.hintKey = 'counted';
-          } else {
-            this.hintKey = depthOk ? 'too_fast' : (this.minSeenAngle > cfg.downKnee ? 'squat_deeper' : 'squat_drop_more');
-          }
-          this.phase = 'up';
-          this.bottomAccumMs = 0;
-          this.minSeenAngle = knee;
-          this.maxDropSeen = 0;
-        } else {
-          this.hintKey = 'stand_up_now';
-        }
-      }
-      out.hintKey = this.hintKey; out.phase = this.phase; out.reps = this.reps; out.bestSet = this.bestSet; out.qualityPct = this.qualityPct();
-      return out;
-    }
-
-    // SITUP / crunch
-    const hipFlex = angle3(w[idx.s], w[idx.h], w[idx.k]);
-    const kneeAng = angle3(w[idx.h], w[idx.k], w[idx.a]);
-    // Torso elevation angle from horizontal floor using world coords (shoulder->hip line)
-    const torsoFloor = Math.atan2(Math.abs(w[idx.s].y - w[idx.h].y), Math.abs(w[idx.s].x - w[idx.h].x) + 1e-4) * 180 / Math.PI;
-    const a = this._filterAngle(Number.isFinite(hipFlex) ? hipFlex : NaN, nowMs, dtMs);
-    if (!Number.isFinite(a)) { failForm('frame', 'situp_show_body'); return out; }
-    out.angle = a;
-
-    if (!vis(lm[idx.k], 0.4) || !vis(lm[idx.a], 0.4) || !Number.isFinite(kneeAng)) {
-      this.ready = false; this.readyFrames = 0;
-      failForm('frame', 'situp_show_legs');
-      return out;
-    }
-    if (kneeAng < cfg.minKneeAngle || kneeAng > cfg.maxKneeAngle) {
-      this.ready = false; this.readyFrames = 0;
-      failForm('knees', 'bend_knees_situp');
-      return out;
-    }
+    const downEnter = Math.max(cfg.downMinAngle, Math.min(cfg.downMaxAngle, this.topRef - cfg.downDropFromTop));
+    const upExit = Math.max(downEnter + 26, this.topRef - cfg.exitFromTop);
+    const span = Math.max(1, this.topRef - downEnter);
 
     if (!this.ready) {
-      const lyingNow = torsoFloor <= cfg.downTorsoFloor;
-      this.hintKey = lyingNow ? 'hold_still' : 'lie_back_down';
+      this.phase = 'up';
       this.depthPct = 0; out.depthPct = 0;
-      if (lyingNow) {
+      this.formOkAtBottom = true;
+      if (a >= cfg.upAngle) {
+        this.topRef = Math.max(cfg.topRefMin, this.topRef * 0.5 + a * 0.5, a * 0.98);
+        this.readyFrames++;
+        if (this.readyFrames >= 4) {
+          this.ready = true;
+          this.phase = 'up';
+          this.minSeenAngle = a;
+          this.hintKey = 'ready';
+          out.formIssue = null; out.formOk = true;
+          return syncOut();
+        }
+      } else {
+        this.readyFrames = 0;
+      }
+      this.hintKey = hipIssue || (a < cfg.upAngle ? 'extend_top' : 'hold_still');
+      out.formOk = !hipIssue;
+      return syncOut();
+    }
+
+    this.hintKey = 'hold_still';
+    if (this.phase === 'up') {
+      this.formOkAtBottom = !hipIssue;
+      if (a > this.topRef) this.topRef = this.topRef * 0.65 + a * 0.35;
+      else this.topRef = Math.max(cfg.topRefMin, this.topRef * 0.996 + a * 0.004);
+      const newDownEnter = Math.max(cfg.downMinAngle, Math.min(cfg.downMaxAngle, this.topRef - cfg.downDropFromTop));
+      this.depthPct = Math.round(Math.max(0, Math.min(100, ((this.topRef - a) / Math.max(1, this.topRef - newDownEnter)) * 100)));
+      if (a <= newDownEnter && bodyTiltOkForCount(bodyTilt, cfg)) {
+        this.phase = 'down';
+        this.downStartTs = nowMs;
+        this.minSeenAngle = a;
+        this.bottomBelowMs = dtMs;
+        this.hintKey = 'push_up_now';
+      } else {
+        const isFront = view !== 'side';
+        this.hintKey = a < newDownEnter + 26 ? 'lower_more' : (isFront ? 'push_front_hint' : 'down');
+        if (a < newDownEnter + 14) this.hintKey = 'push_halfway';
+      }
+      out.phase = this.phase;
+      out.depthPct = this.phase === 'down' ? 100 : this.depthPct;
+      return syncOut();
+    }
+
+    // phase === 'down'
+    this.minSeenAngle = Math.min(this.minSeenAngle, a);
+    this.bottomBelowMs = (this.bottomBelowMs || 0) + (a <= downEnter + 4 ? dtMs : 0);
+    if (hipIssue || bodyTilt > cfg.maxBodyTiltDeg) this.formOkAtBottom = false;
+    this.depthPct = Math.round(Math.max(0, Math.min(100, ((this.topRef - a) / span) * 100)));
+    out.depthPct = this.depthPct;
+    if (a >= upExit) {
+      const durOk = (nowMs - this.downStartTs) >= cfg.minDownPhaseMs && (this.bottomBelowMs || 0) >= 70;
+      const formOk = this.formOkAtBottom && !hipIssue && bodyTilt <= cfg.maxBodyTiltDeg;
+      const valid = durOk && this.minSeenAngle <= downEnter && formOk;
+      if (valid) {
+        this._emit({}, nowMs, out, cfg);
+        this.hintKey = out.repEvent ? 'counted' : 'too_fast';
+      } else {
+        this.hintKey = !durOk ? 'too_fast' : (!formOk && hipIssue ? hipIssue : 'lower_more');
+      }
+      this.phase = 'up';
+      this.bottomBelowMs = 0;
+      this.formOkAtBottom = true;
+      this.minSeenAngle = a;
+    } else {
+      this.hintKey = a <= downEnter ? 'push_up_now' : (hipIssue || 'push_halfway');
+      if (hipIssue) { this.hintKey = hipIssue; }
+    }
+    out.formIssue = this.phase === 'down' ? hipIssue : null;
+    out.formOk = this.phase === 'down' ? !out.formIssue : true;
+    if (out.repEvent) { out.formIssue = null; out.formOk = true; }
+    return syncOut();
+  }
+
+  _squatSide(lm) {
+    const score = (h, k, a) => {
+      const s = vis(lm[h], 0.38) ? 1.2 : 0;
+      const kv = vis(lm[k], 0.38) ? 1.2 : 0;
+      const av = vis(lm[a], 0.3) ? 0.5 : 0;
+      return s + kv + av;
+    };
+    const sL = score(23, 25, 27), sR = score(24, 26, 28);
+    if (sL < 2.0 && sR < 2.0) return -1;
+    if (!this.ready || (this.side === 1 ? sL < 1.9 : sR < 1.9)) {
+      this.side = sR > sL ? 0 : 1;
+    }
+    return this.side;
+  }
+
+  _squat(lm, w, nowMs, dtMs, aspect, out, syncOut) {
+    const cfg = this.cfg;
+    const side = this._squatSide(lm);
+    const bothKnees = vis(lm[23], 0.38) && vis(lm[25], 0.38) && vis(lm[27], 0.38) &&
+      vis(lm[24], 0.38) && vis(lm[26], 0.38) && vis(lm[28], 0.38);
+    const kneeSide = (h, k, a) => (vis(lm[h], 0.38) && vis(lm[k], 0.38) && vis(lm[a], 0.38)) ? angle3(w[h], w[k], w[a]) : NaN;
+    const hipAngSide = (s, h, k) => (vis(lm[s], 0.38) && vis(lm[h], 0.38) && vis(lm[k], 0.38)) ? angle3(w[s], w[h], w[k]) : NaN;
+    const rawKnee = bothKnees
+      ? meanFinite([kneeSide(23, 25, 27), kneeSide(24, 26, 28)])
+      : (side < 0 ? NaN : kneeSide(side === 1 ? 23 : 24, side === 1 ? 25 : 26, side === 1 ? 27 : 28));
+    const rawHipA = meanFinite([hipAngSide(11, 23, 25), hipAngSide(12, 24, 26)]);
+    const hipOk = (vis(lm[23], 0.38) || vis(lm[24], 0.38));
+    const kneeOk = (vis(lm[25], 0.38) || vis(lm[26], 0.38));
+    if (!hipOk || !kneeOk || (!Number.isFinite(rawKnee) && !Number.isFinite(rawHipA))) {
+      const dropped = this._noteMissing(nowMs, cfg);
+      this.hintKey = dropped ? 'squat_show_legs' : this.hintKey;
+      out.formIssue = dropped ? 'frame' : null;
+      out.formOk = !dropped;
+      return syncOut();
+    }
+    this._touchPresent();
+
+    const hipY = (vis(lm[23], 0.3) && vis(lm[24], 0.3)) ? (lm[23].y + lm[24].y) / 2 : lm[side === 1 ? 23 : 24].y;
+    let torsoLen = 0;
+    if (vis(lm[11], 0.3) && vis(lm[23], 0.3)) {
+      const smX = vis(lm[12], 0.3) ? (lm[11].x + lm[12].x) / 2 : lm[11].x;
+      const smY = vis(lm[12], 0.3) ? (lm[11].y + lm[12].y) / 2 : lm[11].y;
+      const hmX = vis(lm[24], 0.3) ? (lm[23].x + lm[24].x) / 2 : lm[23].x;
+      torsoLen = Math.hypot((smX - hmX) * aspect, smY - hipY);
+    }
+    const kneeSm = Number.isFinite(rawKnee) ? this._smooth('squatKnee', rawKnee, 0.6) : NaN;
+    const hipSm = Number.isFinite(rawHipA) ? this._smooth('squatHipA', rawHipA, 0.6) : NaN;
+    const kneeRef = this.standKnee || 164;
+    const hipRef = this.standHipAngle || 164;
+    out.angle = Number.isFinite(kneeSm) ? kneeSm : hipSm;
+
+    const dropRatio = this.standHipY === null ? 0 : (hipY - this.standHipY) / (this.standTorsoLen || torsoLen || 0.25);
+
+    if (!this.ready) {
+      this.phase = 'up';
+      this.depthPct = 0; out.depthPct = 0;
+      const standing = (Number.isFinite(kneeSm) ? kneeSm >= cfg.upKnee : true) && (Number.isFinite(hipSm) ? hipSm >= 146 : true);
+      if (standing) {
+        this.readyFrames++;
+        if (this.standHipY === null) this.standHipY = hipY;
+        else this.standHipY = this.standHipY * 0.7 + hipY * 0.3;
+        this.standTorsoLen = torsoLen > 0.05 ? torsoLen : (this.standTorsoLen || 0.25);
+        if (Number.isFinite(kneeSm)) this.standKnee = this.standKnee ? this.standKnee * 0.7 + kneeSm * 0.3 : kneeSm;
+        if (Number.isFinite(hipSm)) this.standHipAngle = this.standHipAngle ? this.standHipAngle * 0.7 + hipSm * 0.3 : hipSm;
+        if (this.readyFrames >= 4) {
+          this.ready = true;
+          this.phase = 'up';
+          this.maxDropSeen = 0;
+          this.hintKey = 'ready';
+          return syncOut();
+        }
+        this.hintKey = this.readyFrames >= 2 ? 'hold_still' : 'stand_straight';
+      } else {
+        this.readyFrames = 0;
+        this.hintKey = 'stand_straight';
+      }
+      return syncOut();
+    }
+
+    // Baseline drift compensation at top
+    const nearTop = (Number.isFinite(kneeSm) ? kneeSm >= kneeRef - 12 : dropRatio < 0.05) && dropRatio < 0.06;
+    if (nearTop && this.phase === 'up') {
+      this.standHipY = this.standHipY * 0.94 + hipY * 0.06;
+      if (Number.isFinite(kneeSm)) this.standKnee = this.standKnee * 0.96 + kneeSm * 0.04;
+      if (Number.isFinite(hipSm)) this.standHipAngle = this.standHipAngle * 0.96 + hipSm * 0.04;
+    }
+
+    const dropNow = (hipY - this.standHipY) / (this.standTorsoLen || torsoLen || 0.25);
+    this.depthPct = Math.round(Math.max(0, Math.min(100, (dropNow / 0.42) * 100)));
+
+    if (this.phase === 'up') {
+      this.usingKnee = Number.isFinite(kneeSm);
+      const enterNow = this.usingKnee
+        ? kneeSm <= kneeRef - cfg.enterDropDeg
+        : ((Number.isFinite(hipSm) && hipSm <= hipRef - cfg.enterDropDeg - 4) || (dropNow >= 0.34 && this.maxDropSeen !== undefined));
+      if (enterNow) {
+        this.phase = 'down';
+        this.downStartTs = nowMs;
+        this.minSeenAngle = Number.isFinite(kneeSm) ? kneeSm : 180;
+        this.minHipAngleSeen = Number.isFinite(hipSm) ? hipSm : 180;
+        this.maxDropSeen = dropNow;
+        this.hintKey = 'stand_up_now';
+      } else {
+        this.hintKey = (Number.isFinite(kneeSm) && kneeSm < kneeRef - 18) ? 'squat_lower' : 'squat_down';
+      }
+    } else {
+      const kneeNow = Number.isFinite(kneeSm) ? kneeSm : NaN;
+      if (Number.isFinite(kneeNow)) this.minSeenAngle = Math.min(this.minSeenAngle, kneeNow);
+      if (Number.isFinite(hipSm)) this.minHipAngleSeen = Math.min(this.minHipAngleSeen, hipSm);
+      this.maxDropSeen = Math.max(this.maxDropSeen, dropNow);
+      // Use one consistent primary signal for exit so mixed signals cannot prematurely close a rep
+      const exited = this.usingKnee && Number.isFinite(kneeNow)
+        ? kneeNow >= kneeRef - cfg.exitRiseDeg
+        : ((Number.isFinite(hipSm) && hipSm >= hipRef - cfg.exitRiseDeg - 2 && dropNow <= 0.2) || dropNow <= 0.06);
+      if (exited) {
+        const kneeDepthOk = Number.isFinite(this.minSeenAngle) && this.minSeenAngle < 179
+          ? this.minSeenAngle <= kneeRef - cfg.depthDropDeg
+          : true;
+        const hipDepthOk = (this.minSeenAngle < 179)
+          ? true
+          : (this.minHipAngleSeen <= hipRef - cfg.depthDropDeg || this.maxDropSeen >= cfg.minDropRatio * 1.8);
+        const dropOk = this.maxDropSeen >= cfg.minDropRatio * 0.75 || (kneeDepthOk && this.minSeenAngle <= kneeRef - cfg.depthDropDeg - 25);
+        const durOk = (nowMs - this.downStartTs) >= cfg.minDownPhaseMs;
+        if (kneeDepthOk && hipDepthOk && dropOk && durOk) {
+          this._emit({}, nowMs, out, cfg);
+          this.hintKey = out.repEvent ? 'counted' : 'too_fast';
+        } else {
+          this.hintKey = !durOk ? 'too_fast' : (!kneeDepthOk ? 'squat_deeper' : 'squat_drop_more');
+        }
+        this.phase = 'up';
+        this.minSeenAngle = 180;
+        this.minHipAngleSeen = 180;
+        this.maxDropSeen = 0;
+        this.depthPct = 0;
+      } else {
+        this.hintKey = 'stand_up_now';
+      }
+    }
+    out.formOk = true;
+    return syncOut();
+  }
+
+  _situp(lm, w, nowMs, dtMs, out, syncOut) {
+    const cfg = this.cfg;
+    const elevSide = (s, h) => {
+      if (!vis(lm[s], 0.38) || !vis(lm[h], 0.38)) return NaN;
+      const dx = w[s].x - w[h].x, dz = (w[s].z || 0) - (w[h].z || 0);
+      return Math.atan2(w[h].y - w[s].y, Math.hypot(dx, dz) + 1e-5) * 180 / Math.PI;
+    };
+    const rawElev = meanFinite([elevSide(11, 23), elevSide(12, 24)]);
+    if (!Number.isFinite(rawElev)) {
+      const dropped = this._noteMissing(nowMs, cfg);
+      this.hintKey = 'situp_show_body';
+      out.formIssue = dropped ? 'frame' : null;
+      out.formOk = !dropped;
+      return syncOut();
+    }
+    this._touchPresent();
+    this.side = (lm[11].visibility || 0) >= (lm[12].visibility || 0) ? 1 : 0;
+    const torsoElev = this._smooth('sitTorsoElev', rawElev, 0.55);
+    out.angle = torsoElev;
+
+    const hFlex = meanFinite([
+      vis(lm[11], 0.38) && vis(lm[23], 0.38) && vis(lm[25], 0.38) ? angle3(w[11], w[23], w[25]) : NaN,
+      vis(lm[12], 0.38) && vis(lm[24], 0.38) && vis(lm[26], 0.38) ? angle3(w[12], w[24], w[26]) : NaN,
+    ]);
+
+    if (!this.ready) {
+      this.phase = 'lying';
+      this.depthPct = 0; out.depthPct = 0;
+      if (torsoElev <= cfg.readyMaxTorsoFloor) {
+        this.baseFloor = this.baseFloor === null ? torsoElev : this.baseFloor * 0.7 + torsoElev * 0.3;
         this.readyFrames++;
         if (this.readyFrames >= 4) {
           this.ready = true;
           this.phase = 'lying';
-          this.lieHipFlex = a;
           this.liftAccumMs = 0;
+          this.maxLiftSeen = 0;
           this.hintKey = 'ready';
-          out.ready = true; out.hintKey = 'ready';
-          return out;
+          out.formOk = true;
+          return syncOut();
         }
-      } else this.readyFrames = 0;
-      out.ready = false; out.hintKey = this.hintKey;
-      return out;
+        this.hintKey = 'hold_still';
+      } else {
+        this.readyFrames = 0;
+        this.baseFloor = null;
+        this.hintKey = 'lie_back_down';
+      }
+      return syncOut();
     }
 
     if (this.lastRepTs && nowMs - this.lastRepTs > cfg.pauseResetMs && this.curSet > 0) this.curSet = 0;
-    const lieRef = this.lieHipFlex || a;
-    const progress = Math.max(0, Math.min(1, (torsoFloor - cfg.downTorsoFloor) / Math.max(10, cfg.upTorsoFloor - cfg.downTorsoFloor)));
-    this.depthPct = Math.round(progress * 100);
+    if (this.baseFloor === null) this.baseFloor = torsoElev;
+    // Symmetric time-based baseline adaptation (tau ~850 ms): tracks resting floor drift without chasing crunch peaks
+    if (this.phase === 'lying') {
+      const bAlpha = 1 - Math.exp(-Math.max(1, dtMs) / 850);
+      this.baseFloor = this.baseFloor * (1 - bAlpha) + torsoElev * bAlpha;
+    }
+
+    const lift = torsoElev - this.baseFloor;
+    this.depthPct = Math.round(Math.max(0, Math.min(100, (lift / Math.max(12, cfg.minPeakLift + 4)) * 100)));
     out.depthPct = this.depthPct;
 
-    const flexDrop = lieRef - a;
-    const liftedTarget = torsoFloor >= cfg.upTorsoFloor - 2 && flexDrop >= cfg.flexDropDeg - 4;
-
     if (this.phase === 'lying') {
-      if (torsoFloor <= cfg.downTorsoFloor - 3) {
-        this.lieHipFlex = lieRef * 0.96 + a * 0.04;
-      }
-      if (liftedTarget) {
+      if (lift >= cfg.upEnterLift) {
         this.phase = 'lifted';
-        this.liftAccumMs = dtMs;
+        this.maxLiftSeen = lift;
+        this.liftStartTs = nowMs;
+        this.liftAboveStartTs = nowMs;
+        this.liftAboveLastTs = nowMs;
         this.hintKey = 'lower_back_down';
       } else {
-        this.hintKey = (torsoFloor > 18 || flexDrop > 10) && !liftedTarget ? 'situp_higher' : 'situp_lift';
+        this.hintKey = lift > cfg.downExitLift + 1 ? 'situp_partial_hint' : 'situp_lift';
       }
     } else {
-      const stillLifted = torsoFloor >= cfg.upTorsoFloor - 6 && flexDrop >= cfg.flexDropDeg - 8;
-      if (stillLifted) this.liftAccumMs += dtMs;
-      if (torsoFloor <= cfg.downTorsoFloor && flexDrop <= 14) {
-        const ok = this.liftAccumMs >= cfg.bottomHoldMs;
-        if (ok && nowMs - this.lastRepTs >= cfg.minRepIntervalMs) {
-          if (this.curSet === 0 || (this.lastRepTs && nowMs - this.lastRepTs > cfg.pauseResetMs)) this.curSet = 1;
-          else this.curSet += 1;
-          this.reps += 1;
-          this.bestSet = Math.max(this.bestSet, this.curSet);
-          this.goodReps += 1;
-          this.lastRepTs = nowMs;
-          out.repEvent = { type: 'rep', reps: this.reps, bestSet: this.bestSet, ts: nowMs };
-          this.hintKey = 'counted';
+      this.maxLiftSeen = Math.max(this.maxLiftSeen, lift);
+      if (lift >= cfg.downExitLift) {
+        if (!this.liftAboveStartTs) this.liftAboveStartTs = nowMs;
+        this.liftAboveLastTs = nowMs;
+      }
+      if (lift <= cfg.downExitLift) {
+        const peakOk = this.maxLiftSeen >= cfg.minPeakLift;
+        const spanMs = this.liftAboveLastTs - this.liftAboveStartTs;
+        const durOk = spanMs >= cfg.minLiftSpanMs;
+        if (peakOk && durOk) {
+          this._emit({}, nowMs, out, cfg);
+          this.hintKey = out.repEvent ? 'counted' : 'too_fast';
         } else {
-          this.hintKey = ok ? 'too_fast' : 'situp_hold_top';
+          this.hintKey = !peakOk ? 'situp_higher' : 'situp_hold_top';
         }
         this.phase = 'lying';
-        this.liftAccumMs = 0;
+        this.maxLiftSeen = 0;
+        this.liftAboveStartTs = 0;
+        this.liftAboveLastTs = 0;
+        this.depthPct = 0;
       } else {
         this.hintKey = 'lower_back_down';
       }
     }
-    out.hintKey = this.hintKey; out.phase = this.phase; out.reps = this.reps; out.bestSet = this.bestSet; out.qualityPct = this.qualityPct();
-    return out;
+    out.formOk = true;
+    out.phase = this.phase;
+    return syncOut();
   }
 
   qualityPct() {
-    return this.reps ? Math.round((this.goodReps / this.reps) * 100) : 100;
+    if (!this.reps) return 100;
+    return Math.round((this.goodReps / this.reps) * 100);
   }
 
   summary() {
     return { reps: this.reps, bestSet: this.bestSet, qualityPct: this.qualityPct() };
   }
+}
+
+function bodyTiltOkForCount(tilt, cfg) {
+  return !Number.isFinite(tilt) || tilt <= cfg.maxBodyTiltDeg;
 }

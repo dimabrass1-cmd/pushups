@@ -27,26 +27,27 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
   const { profile, getLeague } = useStore();
   const [data, setData] = useState<LeagueData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
-  const loadLeague = useCallback(async (withSpinner: boolean) => {
+  const loadLeague = useCallback(async (withSpinner: boolean, force = false) => {
     if (withSpinner) setLoading(true);
+    else setRefreshing(true);
     try {
-      const r = await getLeague();
+      const r = await getLeague(force ? { force: true } : undefined);
       setData(r);
     } finally {
       if (withSpinner) setLoading(false);
+      else setRefreshing(false);
     }
   }, [getLeague]);
 
   useEffect(() => {
     loadLeague(true);
-    const id = setInterval(() => { loadLeague(false); }, 30000);
-    return () => clearInterval(id);
   }, [loadLeague]);
 
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 5000);
+    const id = setInterval(() => setNow(Date.now()), 30000);
     return () => clearInterval(id);
   }, []);
 
@@ -54,7 +55,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
     return (
       <div className="page">
         <div className="card center" style={{ padding: '36px 20px' }}>
-          <Mascot equipped={profile?.equipped} size={96} mood="rest" />
+          <Mascot size={96} mood="rest" />
           <div className="h2 mt12">Собираю таблицу лиги…</div>
           <div className="muted small mt8">Огурчик сравнивает очки и рассаживает соперников по местам</div>
         </div>
@@ -66,10 +67,10 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
     return (
       <div className="page">
         <div className="card center" style={{ padding: '30px 20px' }}>
-          <Mascot equipped={profile?.equipped} size={90} mood="sad" />
+          <Mascot size={90} mood="sad" />
           <div className="h2 mt12">Таблица не загрузилась</div>
           <div className="muted small mt8 mb16">Похоже, связь с сервером пропала на пару секунд</div>
-          <button type="button" className="btn btn-primary btn-block" onClick={() => { haptic('medium'); loadLeague(true); }}>
+          <button type="button" className="btn btn-primary btn-block" onClick={() => { haptic('medium'); loadLeague(true, true); }}>
             Попробовать снова
           </button>
         </div>
@@ -97,9 +98,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
     rank: rows.length + 1,
     points: 0,
     name: profile.displayName || 'Я',
-    avatarUrl: profile.avatarUrl,
     level: profile.level,
-    equipped: profile.equipped || {},
     isMe: true,
   } : null;
 
@@ -149,7 +148,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
             display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}
         >
-          <Mascot equipped={row.equipped} size={50} />
+          <Mascot size={50} />
         </div>
         <div className="col" style={{ flex: 1, minWidth: 0 }}>
           <div className="row" style={{ alignItems: 'center', gap: 6 }}>
@@ -203,7 +202,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
               </div>
             </div>
           </div>
-          <Mascot equipped={profile?.equipped} size={88} mood="hype" />
+          <Mascot size={88} mood="hype" />
         </div>
 
         <div
@@ -220,7 +219,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
       {last && (
         <div className="card mt12" style={{ padding: '12px 14px', background: 'rgba(255,255,255,0.04)' }}>
           <div className="row" style={{ alignItems: 'center', gap: 12 }}>
-            <Mascot equipped={profile?.equipped} size={64} mood={lastMood} />
+            <Mascot size={64} mood={lastMood} />
             <div className="col" style={{ flex: 1, minWidth: 0 }}>
               <div className="small bold" style={{ fontSize: 12, color: '#fbbf24', textTransform: 'uppercase', letterSpacing: 0.4 }}>
                 Итоги прошлой недели
@@ -242,7 +241,17 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
       <div className="card mt12">
         <div className="row between mb8" style={{ alignItems: 'center' }}>
           <div className="h2">Таблица группы</div>
-          <span className="muted small" style={{ fontSize: 11 }}>Тир {tierIdx + 1}/5</span>
+          <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+            <span className="muted small" style={{ fontSize: 11 }}>Тир {tierIdx + 1}/5</span>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={refreshing}
+              onClick={() => { haptic('light'); void loadLeague(false, true); }}
+            >
+              {refreshing ? 'Обновляем…' : 'Обновить'}
+            </button>
+          </div>
         </div>
 
         <div className="row between" style={{ gap: 6 }}>
