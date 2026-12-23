@@ -3,8 +3,27 @@ import { getInitData } from './telegram';
 
 const ENDPOINT = `${SUPABASE_URL}/functions/v1/pb-api`;
 
+const SRC_RE = /^[a-zA-Z0-9_-]{1,40}$/;
+
+function getBootSource(): string | null {
+  try {
+    const saved = sessionStorage.getItem('pb_boot_source');
+    if (saved && SRC_RE.test(saved)) return saved;
+  } catch {}
+  try {
+    const w = (window as any).Telegram?.WebApp;
+    const raw = String(w?.initDataUnsafe?.start_param || new URLSearchParams(location.search).get('startapp') || '');
+    if (raw && SRC_RE.test(raw) && !raw.startsWith('room_') && !raw.startsWith('ch_')) {
+      try { sessionStorage.setItem('pb_boot_source', raw); } catch {}
+      return raw;
+    }
+  } catch {}
+  return null;
+}
+
 export function apiCall<T = any>(action: string, payload: Record<string, unknown> = {}, timeoutMs = 25000): Promise<T> {
   const initData = getInitData();
+  const src = action === 'bootstrap' ? getBootSource() : null;
   let tz = 'Europe/Moscow';
   try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || tz; } catch {}
 
@@ -27,7 +46,7 @@ export function apiCall<T = any>(action: string, payload: Record<string, unknown
       const res = await fetch(ENDPOINT, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ action, tz, ...payload }),
+        body: JSON.stringify({ action, tz, ...(src ? { source: src } : {}), ...payload }),
         signal: ctrl.signal,
       });
       const j = await res.json().catch(() => ({ ok: false, error: 'bad_json' }));

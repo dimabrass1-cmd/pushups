@@ -165,12 +165,15 @@ Deno.serve(async (req: Request) => {
         wsEnd.setUTCDate(wsEnd.getUTCDate() + 6);
         const wsEndStr = wsEnd.toISOString().slice(0, 10);
 
+        const rawSrc = String(body.source || '');
+        const acqSrc = /^[a-zA-Z0-9_-]{1,40}$/.test(rawSrc) ? rawSrc : null;
         const [questsQ, achQ, wkQ, recentQ, chalQ] = await Promise.all([
           db.from('daily_quests').select('code, kind, exercise, target, progress, xp_reward, coin_reward, league_pts, claimed').eq('user_id', uid).eq('day', today),
           db.from('user_achievements').select('code').eq('user_id', uid),
           db.from('workouts').select('day').eq('user_id', uid).gte('day', ws).lte('day', wsEndStr),
           db.from('workouts').select('id, exercise, reps, best_set, duration_sec, created_at').eq('user_id', uid).order('created_at', { ascending: false }).limit(8),
           db.from('challenges').select(CHALLENGE_COLS).or(`creator_id.eq.${uid},opponent_id.eq.${uid}`).order('created_at', { ascending: false }).limit(15),
+          db.rpc('pb_touch_active', { p_uid: uid, p_day: today, p_source: acqSrc }),
         ]);
         const weekActiveDays = new Set((wkQ.data || []).map((w: Record<string, unknown>) => w.day)).size;
         const challenges = await attachNames(db, chalQ.data || []);
