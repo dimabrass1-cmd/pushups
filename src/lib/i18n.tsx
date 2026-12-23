@@ -39,7 +39,7 @@ function applyParams(str: string, params?: Record<string, string | number>): str
 
 export function translate(key: string, params?: Record<string, string | number>, defaultValue?: string): string {
   const dict = dictionaries[activeLang];
-  const base = (dict && dict[key]) || ru[key] || defaultValue || key;
+  const base = (dict && dict[key]) || (activeLang !== 'en' && dictionaries.en?.[key]) || ru[key] || defaultValue || key;
   return applyParams(base, params);
 }
 
@@ -64,12 +64,22 @@ function detectInitialLang(): LangCode {
     if (s) return s;
   } catch {}
   try {
+    const sp = String(
+      (window as any).Telegram?.WebApp?.initDataUnsafe?.start_param ||
+      new URLSearchParams(window.location.search).get('startapp') ||
+      sessionStorage.getItem('pb_boot_source') || ''
+    );
+    if (sp.startsWith('ig_en')) return 'en';
+    if (sp.startsWith('ig_ru')) return 'ru';
+    if (sp.startsWith('ig_pt')) return 'pt';
+  } catch {}
+  try {
     const tgLang = (window as any).Telegram?.WebApp?.initDataUnsafe?.user?.language_code as string | undefined;
     const fromTg = normalizeLang(tgLang);
     if (fromTg) return fromTg;
   } catch {}
   const nav = normalizeLang(typeof navigator !== 'undefined' ? navigator.language : null);
-  return nav || 'ru';
+  return nav || 'en';
 }
 
 interface I18nShape {
@@ -110,7 +120,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
   const t = useCallback((key: string, params?: Record<string, string | number>, defaultValue?: string) => {
     const dict = dictionaries[lang];
-    const base = (dict && dict[key]) || ru[key] || defaultValue || key;
+    const base = (dict && dict[key]) || (lang !== 'en' && dictionaries.en?.[key]) || ru[key] || defaultValue || key;
     return applyParams(base, params);
   }, [lang]);
 
