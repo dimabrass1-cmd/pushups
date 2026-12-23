@@ -35,6 +35,7 @@ window.ELO={tier:function(r){for(var i=0;i<T.length;i++)if(r<T[i][0])return{e:T[
 get:function(x){var o=rd()[x]||{};return{r:o.r||1000,g:o.g||0,w:o.w||0,l:o.l||0}},
 apply:function(x,opp,res){var a=rd(),o=a[x]||{r:1000,g:0,w:0,l:0},k=o.g<10?40:24,ex=1/(1+Math.pow(10,(opp-o.r)/400)),sc=res==='win'?1:res==='draw'?.5:0,d=Math.round(k*(sc-ex));if(sc===1&&d<1)d=1;if(sc===0&&d>-1)d=-1;var nr=Math.max(100,o.r+d);a[x]={r:nr,g:o.g+1,w:o.w+(sc===1?1:0),l:o.l+(sc===0?1:0)};try{localStorage.setItem(K,JSON.stringify(a))}catch(e){}return{d:nr-o.r,r:nr}}}})();</script>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script>if(location.hash&&location.hash.indexOf("tgWebApp")!==-1){history.replaceState(null,"",location.pathname+location.search+"#/");}</script>
 <style id="arena">
 :root{color-scheme:dark;--radius:1.15rem;--background:oklch(17% .03 275);--foreground:oklch(96% .01 250);--card:oklch(23% .035 275);--card-foreground:oklch(96% .01 250);--popover:oklch(23% .035 275);--popover-foreground:oklch(96% .01 250);--primary:oklch(78% .21 150);--primary-foreground:oklch(20% .05 150);--primary-shade:oklch(56% .19 150);--primary-soft:oklch(30% .07 150);--secondary:oklch(72% .17 245);--secondary-foreground:oklch(18% .05 250);--secondary-shade:oklch(52% .16 250);--secondary-soft:oklch(30% .07 250);--accent:oklch(76% .19 50);--accent-foreground:oklch(20% .05 50);--accent-shade:oklch(56% .17 45);--accent-soft:oklch(32% .07 50);--gold:oklch(85% .17 85);--gold-shade:oklch(75% .15 80);--muted:oklch(27% .03 275);--muted-foreground:oklch(72% .025 270);--border:oklch(34% .035 275);--border-shade:oklch(12% .03 275);--input:oklch(34% .035 275);--ring:oklch(72% .17 245)}
 body{background:radial-gradient(900px 520px at 50% -8%,oklch(32% .1 285/.6),transparent 65%),radial-gradient(700px 400px at 100% 100%,oklch(30% .09 200/.35),transparent 60%),var(--background) fixed;min-height:100dvh}
@@ -343,7 +344,7 @@ let rt={push:t(`exPush`),squat:t(`exSquat`),situp:t(`exSitup`)};function it(){me
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
 const SUPABASE_URL = 'https://jgvzqstclivxjbwjuftp.supabase.co';
-const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Impndnpxc3RjbGl2eXpid2p1ZnRwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTczNDA3NzcsImV4cCI6MjExMjkxNjc3N30.jdPQV_BEWrgCRoPoPepG1ZXoAiOA8In_3aBxR2Qcdmk';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Impndnpxc3RjbGl2eGpid2p1ZnRwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTczNDA3NzcsImV4cCI6MjExMjkxNjc3N30.jdPQV_BEWrgCRoPoPepG1ZXoAiOA8In_3aBxR2Qcdmk';
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const $ = (id)=>document.getElementById(id);
@@ -355,7 +356,7 @@ let queueTimeout = null;
 let tg = null;
 
 function setError(el,msg){el.textContent = msg||'';}
-function showPanel(show){overlay.hidden = true; panel.hidden = !show;}
+function showPanel(show){overlay.hidden = true; overlay.classList.add('hidden'); overlay.style.display = 'none'; panel.hidden = !show; panel.classList.toggle('hidden', !show);}
 
 async function loadOrCreateProfile(tgUser){
   const telegramId = String(tgUser.id);
@@ -365,7 +366,7 @@ async function loadOrCreateProfile(tgUser){
   const {data: inserted, error: insErr} = await sb.from('profiles').insert({
     id: crypto.randomUUID(),
     telegram_id: telegramId,
-    username: tgUser.username || tgUser.first_name || 'user'+telegramId,
+    username: (tgUser.username || tgUser.first_name || 'user').toString().replace(/\s+/g,'_') + '_' + telegramId,
     display_name: tgUser.first_name || tgUser.username || 'Игрок',
     elo_rating: 1000,
   }).select().single();
@@ -386,6 +387,7 @@ async function initTelegram(){
   const tgWin = window.Telegram || window.webkitTelegram || {};
   tg = tgWin.WebApp;
   if(tg){
+    tg.ready();
     tg.expand();
     const theme = tg.themeParams||{};
     if(theme.bg_color){ document.documentElement.style.setProperty('--background', theme.bg_color); }
@@ -402,7 +404,9 @@ async function initTelegram(){
     }
   }
   showPanel(false);
-  overlay.hidden = false;
+  overlay.classList.remove('hidden');
+  overlay.style.display = 'flex';
+  overlay.querySelector('.card').innerHTML = '<h2>Гойская падаль</h2><p style="color:#cbd5e1;margin:0 0 18px">Войдите через Telegram Mini App, чтобы открыть профиль и матчмейкинг.</p><a class="btn" href="https://t.me/goypadal_bot/goypadal" style="display:block;text-align:center;text-decoration:none;padding:12px;border-radius:12px;background:#60a5fa;color:#fff;font-weight:800">Открыть в Telegram</a>';
 }
 
 $('sb-signout').onclick = ()=>{
@@ -415,6 +419,8 @@ $('sb-signout').onclick = ()=>{
   $('sb-match-accept').style.display='none';
   showPanel(false);
   overlay.hidden = false;
+  overlay.classList.remove('hidden');
+  overlay.style.display = 'flex';
 };
 
 /* ---------- Matchmaking ---------- */
