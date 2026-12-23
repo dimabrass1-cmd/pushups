@@ -2,6 +2,20 @@ export function getTg(): any {
   return (window as any).Telegram?.WebApp || null;
 }
 
+function syncTelegramInsets() {
+  try {
+    const tg = getTg();
+    const root = document.documentElement;
+    if (!tg) return;
+    const s = tg.safeAreaInset || {};
+    const c = tg.contentSafeAreaInset || {};
+    root.style.setProperty('--tg-top-inset', `${Math.max(s.top || 0, c.top || 0)}px`);
+    root.style.setProperty('--tg-bottom-inset', `${Math.max(s.bottom || 0, c.bottom || 0)}px`);
+    root.style.setProperty('--tg-left-inset', `${s.left || 0}px`);
+    root.style.setProperty('--tg-right-inset', `${s.right || 0}px`);
+  } catch {}
+}
+
 export function initTelegram() {
   const tg = getTg();
   if (!tg) return;
@@ -11,6 +25,37 @@ export function initTelegram() {
     tg.setHeaderColor?.('#141826');
     tg.setBackgroundColor?.('#141826');
     tg.disableVerticalSwiping?.();
+
+    syncTelegramInsets();
+    tg.onEvent?.('safeAreaChanged', syncTelegramInsets);
+    tg.onEvent?.('contentSafeAreaChanged', syncTelegramInsets);
+    tg.onEvent?.('viewportChanged', syncTelegramInsets);
+    tg.onEvent?.('fullscreenChanged', () => {
+      syncTelegramInsets();
+      setTimeout(syncTelegramInsets, 450);
+    });
+
+    let fullscreenUnsupported = false;
+    let gestureRetryDone = false;
+    const canRequestFs = typeof tg.requestFullscreen === 'function';
+    const tryFullscreen = () => {
+      if (!canRequestFs || fullscreenUnsupported || tg.isFullscreen) return;
+      try { tg.requestFullscreen(); } catch {}
+    };
+
+    if (canRequestFs) {
+      tg.onEvent?.('fullscreenFailed', (e: any) => {
+        if (e?.error === 'UNSUPPORTED') fullscreenUnsupported = true;
+      });
+      setTimeout(tryFullscreen, 50);
+      const onFirstTap = () => {
+        if (gestureRetryDone) return;
+        gestureRetryDone = true;
+        if (!tg.isFullscreen) tryFullscreen();
+      };
+      window.addEventListener('pointerdown', onFirstTap, { once: true, passive: true });
+    }
+
     if (tg.initData) {
       try { sessionStorage.setItem('pb_tg_initdata', tg.initData); } catch {}
     }
