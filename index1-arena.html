@@ -453,8 +453,9 @@ function persistStatsAndMatch(res, ex){
         const host = document.querySelector('.trainer-host');
         const myScore = host ? parseInt(host.querySelector('#rc1')?.textContent || '0', 10) || 0 : 0;
         const oppScore = host ? parseInt(host.querySelector('#rc2')?.textContent || '0', 10) || 0 : 0;
-        const oppPid = (window.__oppPid && UUID_RE.test(window.__oppPid)) ? window.__oppPid : profile.id;
-        const winnerId = res === 'win' ? profile.id : (res === 'lose' ? (UUID_RE.test(oppPid) ? oppPid : null) : null);
+        const oppPid = (window.__oppPid && UUID_RE.test(window.__oppPid) && window.__oppPid !== profile.id) ? window.__oppPid : null;
+        if(!oppPid){ historyLoaded = false; loadHistory(); return; }
+        const winnerId = res === 'win' ? profile.id : (res === 'lose' ? oppPid : null);
         const { error: mErr } = await sb.from('matches').insert({
           player1_id: profile.id,
           player2_id: oppPid,
