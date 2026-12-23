@@ -118,11 +118,9 @@ function randomRoomCode(): string {
   return out;
 }
 
-function getMyElo(profile: ReturnType<typeof useStore>['profile'], ex: ExerciseKey): number {
+function getMyElo(profile: ReturnType<typeof useStore>['profile'], _ex: ExerciseKey): number {
   if (!profile) return 1000;
-  if (ex === 'squat') return profile.eloSquat ?? profile.elo ?? 1000;
-  if (ex === 'situp') return profile.eloSitup ?? profile.elo ?? 1000;
-  return profile.eloPush ?? profile.elo ?? 1000;
+  return profile.elo ?? profile.eloPush ?? 1000;
 }
 
 function clampNum(v: number, lo: number, hi: number): number {
@@ -2010,17 +2008,13 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     ranked: tr('auto.train.modeRankedFight', undefined, 'Рейтинговый бой'),
     challenge: tr('auto.train.modeFriendChallenge', undefined, 'Вызов друга'),
   };
-  const tierName = myElo >= 1900
-    ? tr('auto.tier.legend', undefined, 'Легенда')
-    : myElo >= 1600
-      ? tr('auto.tier.diamond', undefined, 'Алмаз')
-      : myElo >= 1400
-        ? tr('auto.tier.platinum', undefined, 'Платина')
-        : myElo >= 1200
-          ? tr('auto.tier.gold', undefined, 'Золото')
-          : myElo >= 1000
-            ? tr('auto.tier.silver', undefined, 'Серебро')
-            : tr('auto.tier.bronze', undefined, 'Бронза');
+  const tierName = tier
+    ? (tier.name === 'Бронза' ? tr('tier.bronze', undefined, 'Бронза')
+      : tier.name === 'Серебро' ? tr('tier.silver', undefined, 'Серебро')
+        : tier.name === 'Золото' ? tr('tier.gold', undefined, 'Золото')
+          : tier.name === 'Алмаз' ? tr('tier.diamond', undefined, 'Алмаз')
+            : tr('tier.legend', undefined, 'Легенда'))
+    : '';
   const oppDisplayName = oppName || tr('auto.train.opponentFallback', undefined, 'Соперник');
   const duelLike = mode === 'duel' || mode === 'ranked';
   const roundBusy = roundPhase === 'countdown' || roundPhase === 'active';
@@ -2088,7 +2082,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   }, [summary, mode, targetReps, goalDone, goalTarget, mainQuest?.completed, tr]);
 
   return (
-    <div className="page" style={{ paddingBottom: 28, position: 'relative' }}>
+    <div className="page" style={{ paddingTop: 'max(12px, calc(var(--tg-top-inset, 0px) + 6px))', paddingBottom: 28, position: 'relative' }}>
       <style>{`
         @keyframes pbFlyEmo { 0% { transform: translateY(0) scale(.7); opacity: 0; } 15% { opacity: 1; transform: translateY(-20px) scale(1.25); } 100% { transform: translateY(-230px) scale(1.05); opacity: 0; } }
         @keyframes pbPulseSoft { 0%,100% { transform: scale(1); } 50% { transform: scale(1.05); } }

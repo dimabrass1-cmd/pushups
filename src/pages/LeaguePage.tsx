@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Mascot } from '../game/mascot';
-import { LEAGUE_TIERS } from '../game/config.mjs';
+import { LEAGUE_TIERS, eloTierIndex } from '../game/config.mjs';
 import { useStore } from '../lib/store';
 import { useI18n } from '../lib/i18n';
 import type { LeagueData, LeagueRow } from '../lib/types';
@@ -81,7 +81,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
     );
   }
 
-  const tierIdx = Math.max(0, Math.min(4, Number(data.tier) || 0));
+  const tierIdx = eloTierIndex(profile?.elo ?? 1000);
   const tierInfo = LEAGUE_TIERS[tierIdx] || LEAGUE_TIERS[0];
   const nextTierInfo = LEAGUE_TIERS[Math.min(4, tierIdx + 1)] || tierInfo;
   const promo = Number(data.promotionSlots ?? 7);
@@ -226,7 +226,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
               <div className="small mt8" style={{ fontSize: 12, color: tierInfo.color }}>
                 {tr('auto.league.groupSize', { n: size }, '👥 В группе {n} чел.')}
               </div>
-              <div className="muted mt8" style={{ fontSize: 12, lineHeight: 1.35 }}>{tr('common.leagueVsEloHint')}</div>
+
             </div>
           </div>
           <Mascot size={88} mood="hype" />
@@ -254,14 +254,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
               <div className="small mt8" style={{ lineHeight: 1.45 }}>
                 {tr('auto.league.lastWeekPlace', { rank: last.rank, size: last.cohort_size }, 'Место #{rank} из {size}')} · <b style={{ color: '#fbbf24' }}>+{last.coins_awarded}</b> {tr('auto.league.coinsWord', undefined, 'монет')}
               </div>
-              {last.tier_after !== last.tier_before && LEAGUE_TIERS[last.tier_after] && (
-                <div className="muted small" style={{ fontSize: 11 }}>
-                  {last.tier_after > last.tier_before
-                    ? tr('auto.league.promotedPrefix', undefined, 'Повышение! Теперь ты в лиге ')
-                    : tr('auto.league.movedPrefix', undefined, 'Перенос в лигу ')}
-                  {LEAGUE_TIERS[last.tier_after].icon} {tierName(LEAGUE_TIERS[last.tier_after].name)}
-                </div>
-              )}
+
             </div>
           </div>
         </div>

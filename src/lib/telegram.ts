@@ -9,10 +9,22 @@ function syncTelegramInsets() {
     if (!tg) return;
     const s = tg.safeAreaInset || {};
     const c = tg.contentSafeAreaInset || {};
-    root.style.setProperty('--tg-top-inset', `${Math.max(s.top || 0, c.top || 0)}px`);
+    const isFs = Boolean(tg.isFullscreen);
+    const sTop = s.top || 0;
+    const cTop = c.top || 0;
+    const plat = String(tg.platform || '').toLowerCase();
+    const topInset = isFs
+      ? (plat === 'ios'
+        ? Math.max(sTop, cTop, sTop + 48, 92)
+        : (plat === 'android' || plat === 'android_x'
+          ? Math.max(sTop, cTop, sTop + 44, 72)
+          : Math.max(sTop, cTop, 56)))
+      : Math.max(sTop, cTop);
+    root.style.setProperty('--tg-top-inset', `${topInset}px`);
     root.style.setProperty('--tg-bottom-inset', `${Math.max(s.bottom || 0, c.bottom || 0)}px`);
     root.style.setProperty('--tg-left-inset', `${s.left || 0}px`);
     root.style.setProperty('--tg-right-inset', `${s.right || 0}px`);
+    try { document.body.classList.toggle('tg-fullscreen', isFs); } catch {}
   } catch {}
 }
 
@@ -83,12 +95,17 @@ export function initTelegram() {
     tg.disableVerticalSwiping?.();
 
     syncTelegramInsets();
+    [200, 800, 2000].forEach((ms) => setTimeout(syncTelegramInsets, ms));
     tg.onEvent?.('safeAreaChanged', syncTelegramInsets);
     tg.onEvent?.('contentSafeAreaChanged', syncTelegramInsets);
     tg.onEvent?.('viewportChanged', syncTelegramInsets);
     tg.onEvent?.('fullscreenChanged', () => {
       syncTelegramInsets();
-      setTimeout(syncTelegramInsets, 450);
+      [120, 500, 1200].forEach((ms) => setTimeout(syncTelegramInsets, ms));
+    });
+    tg.onEvent?.('activated', () => {
+      syncTelegramInsets();
+      [300, 1000].forEach((ms) => setTimeout(syncTelegramInsets, ms));
     });
 
     let fullscreenUnsupported = false;

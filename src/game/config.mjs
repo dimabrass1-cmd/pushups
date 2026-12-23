@@ -31,13 +31,20 @@ export function xpProgress(xp) {
   return { level, intoLevel, needed, pct };
 }
 
+export const ELO_TIER_THRESHOLDS = [0, 1200, 1400, 1600, 1900];
+
+export function eloTierIndex(r) {
+  const v = Number(r) || 0;
+  let idx = 0;
+  for (let i = 1; i < ELO_TIER_THRESHOLDS.length; i += 1) {
+    if (v >= ELO_TIER_THRESHOLDS[i]) idx = i;
+  }
+  return idx;
+}
+
 export function eloTier(r) {
-  if (r >= 1900) return { name: 'Легенда', icon: '👑', color: '#fbbf24' };
-  if (r >= 1600) return { name: 'Алмаз', icon: '💎', color: '#38bdf8' };
-  if (r >= 1400) return { name: 'Платина', icon: '💠', color: '#2dd4bf' };
-  if (r >= 1200) return { name: 'Золото', icon: '🥇', color: '#f59e0b' };
-  if (r >= 1000) return { name: 'Серебро', icon: '🥈', color: '#cbd5e1' };
-  return { name: 'Бронза', icon: '🥉', color: '#d97706' };
+  const t = LEAGUE_TIERS[eloTierIndex(r)] || LEAGUE_TIERS[0];
+  return { name: t.short, icon: t.icon, color: t.color };
 }
 
 export const LEAGUE_TIERS = [

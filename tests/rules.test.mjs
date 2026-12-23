@@ -54,17 +54,19 @@ test('levelForXp and xpProgress: non-decreasing and consistent on 1000 random xp
   }
 });
 
-test('eloTier boundaries', () => {
+test('eloTier boundaries use unified 5-tier league scale', () => {
   assert.equal(eloTier(999).name, 'Бронза');
-  assert.equal(eloTier(1000).name, 'Серебро');
-  assert.equal(eloTier(1200).name, 'Золото');
-  assert.equal(eloTier(1400).name, 'Платина');
+  assert.equal(eloTier(1000).name, 'Бронза');
+  assert.equal(eloTier(1199).name, 'Бронза');
+  assert.equal(eloTier(1200).name, 'Серебро');
+  assert.equal(eloTier(1400).name, 'Золото');
   assert.equal(eloTier(1600).name, 'Алмаз');
   assert.equal(eloTier(1900).name, 'Легенда');
   assert.equal(eloTier(500).name, 'Бронза');
-  for (const tier of [999, 1000, 1200, 1400, 1600, 1900]) {
-    const t = eloTier(tier);
-    assert.ok(t.icon && t.color);
+  for (const r of [999, 1200, 1400, 1600, 1900]) {
+    const t = eloTier(r);
+    const l = LEAGUE_TIERS.find((x) => x.short === t.name);
+    assert.ok(l && l.icon === t.icon && l.color === t.color);
   }
 });
 

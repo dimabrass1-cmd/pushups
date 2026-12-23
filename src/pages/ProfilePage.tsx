@@ -9,7 +9,7 @@ import {
 import type { Profile } from '../lib/types';
 
 type Tab = 'character' | 'progress' | 'settings';
-type ExKey = 'push' | 'squat' | 'situp';
+
 
 const EX_NAMES = EXERCISE_NAMES as unknown as Record<string, string>;
 const ACH_LIST = ACHIEVEMENTS as unknown as Array<{
@@ -86,7 +86,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
   } = useStore();
 
   const [tab, setTab] = useState<Tab>(() => tabFromSearch(search));
-  const [eloEx, setEloEx] = useState<ExKey>('push');
+
   const [basePush, setBasePush] = useState('8');
   const [baseSquat, setBaseSquat] = useState('10');
   const [baseSitup, setBaseSitup] = useState('10');
@@ -125,7 +125,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
   }
 
   const xp = xpProgress(profile.xp) as { level: number; intoLevel: number; needed: number; pct: number };
-  const rating = eloEx === 'push' ? profile.eloPush : eloEx === 'squat' ? profile.eloSquat : profile.eloSitup;
+  const rating = profile.elo ?? 1000;
   const tier: { icon: string; name: string; color?: string } = (() => {
     try { return eloTier(rating); } catch { return { icon: '🛡️', name: 'Новичок', color: '#38bdf8' }; }
   })();
@@ -411,31 +411,13 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
             <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', marginTop: 12, paddingTop: 12 }}>
               <div className="row between mb8">
                 <span className="bold small">{tr('auto.profile.eloRating', undefined, 'Рейтинг ELO')}</span>
-                <span className="chip" style={{ color: tier.color || '#38bdf8', background: 'rgba(56,189,248,0.12)' }}>
-                  {tier.icon} {tierName(tier.name)} · ELO
+                <span className="chip" style={{ color: tier.color || '#38bdf8', background: `${tier.color || '#38bdf8'}22` }}>
+                  {tier.icon} {tierName(tier.name)}
                 </span>
               </div>
-              <div className="muted mb8" style={{ fontSize: 12.5, lineHeight: 1.4 }}>{tr('common.leagueVsEloHint')}</div>
-              <div className="seg">
-                {([
-                  ['push', tr('common.exPush')],
-                  ['squat', tr('common.exSquat')],
-                  ['situp', tr('common.exSitup')],
-                ] as Array<[ExKey, string]>).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={eloEx === id ? 'active' : ''}
-                    style={{ fontSize: 12, padding: '8px 4px' }}
-                    onClick={() => { haptic('light'); setEloEx(id); }}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
               <div className="row between mt8">
-                <span className="muted small">{exName(eloEx, tr)}</span>
-                <span className="h2" style={{ color: '#38bdf8', fontSize: 20 }}>{rating}</span>
+                <span className="muted small">ELO</span>
+                <span className="h2" style={{ color: '#38bdf8', fontSize: 24 }}>{rating}</span>
               </div>
             </div>
           </div>
