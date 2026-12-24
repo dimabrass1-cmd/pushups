@@ -27,3 +27,14 @@ test('bot messages and webhook contain no base64-obfuscated translations', () =>
   const bot = fs.readFileSync('supabase/functions/pb-bot/webhook.ts', 'utf8');
   assert.doesNotMatch(bot, /\batob\s*\(|\bb64\s*\(/);
 });
+
+test('build script runs full quality gate and cleans icons in a single pass', () => {
+  const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  assert.match(pkg.scripts.build, /npm run lint/);
+  assert.match(pkg.scripts.build, /npm run typecheck/);
+  assert.match(pkg.scripts.build, /npm test/);
+  const b = fs.readFileSync('scripts/build-copy.mjs', 'utf8');
+  const iconLoops = b.match(/icon-.*\.png/g) || [];
+  assert.ok(iconLoops.length <= 1, 'duplicate icon cleanup loops');
+  assert.ok(fs.existsSync('models/pose_landmarker_full.task'), 'root models copied for Pages');
+});

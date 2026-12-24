@@ -1,6 +1,6 @@
-import type { LocaleDict } from '../i18n';
+import type { ru } from './ru';
 
-export const ar: LocaleDict = {
+export const ar = {
   "common.back": "رجوع",
   "common.cancel": "إلغاء",
   "common.close": "إغلاق",
@@ -301,7 +301,7 @@ export const ar: LocaleDict = {
   "ml.challenge": "أُرسل التحدي. ليرَ كيف يردّ!",
   "ml.rest": "يوم استشفاء. العضلات تنمو في الراحة!",
   "ml.default": "كل مجموعة تجعلنا أقوى!",
-  "ach.challenger_d": "افزن على صديق في تحدٍ غير متزامن",
+  "ach.challenger_d": "اهزم صديقاً في تحدٍ غير متزامن",
   "ach.challenger_t": "تم قبول التحدي",
   "ach.first_workout_d": "أكمل أول تمرين لك",
   "ach.first_workout_t": "الخطوات الأولى",
@@ -323,9 +323,9 @@ export const ar: LocaleDict = {
   "ach.streak_30_t": "شهر من العزيمة",
   "ach.streak_7_d": "سلسلة مبارزات لمدة 7 أيام",
   "ach.streak_7_t": "المثابر",
-  "ach.wins_20_d": "افزن في 20 نزالاً",
+  "ach.wins_20_d": "فز في 20 نزالاً",
   "ach.wins_20_t": "كابوس النزالات",
-  "ach.wins_5_d": "افزن في 5 نزالات",
+  "ach.wins_5_d": "فز في 5 نزالات",
   "ach.wins_5_t": "المنافس",
   "ach.workouts_30_d": "30 تمريناً مكتملاً",
   "ach.workouts_30_t": "إرادة فولاذية",
@@ -679,5 +679,10 @@ export const ar: LocaleDict = {
   "legal.termsFairBody": "تحسب الكاميرا التكرارات تلقائياً بناءً على الأداء المرئي. محاولات الغش (تضخيم العداد، أو إرسال طلبات خارج الخادم) تنتهك قواعد المبارزات والدوريات.",
   "legal.termsCameraLead": "دقة الكاميرا:",
   "legal.termsCameraBody": "تعتمد على الإضاءة ومكان الهاتف. اتبع نصائح بيكل حول الزاوية والتقنية ليصبح العدّ أدق ما يمكن.",
-  "legal.termsAsIsBody": "يُقدَّم التطبيق «كما هو». العملات الافتراضية لها قيمة داخل اللعبة فقط ولا يمكن تحويلها إلى أموال."
-};
+  "legal.termsAsIsBody": "يُقدَّم التطبيق «كما هو». العملات الافتراضية لها قيمة داخل اللعبة فقط ولا يمكن تحويلها إلى أموال.",
+  "celebration.chestOpened": "فُتح الصندوق!",
+  "celebration.newAchievement": "إنجاز جديد!",
+  "celebration.coinsReward": "العملات: +{n}",
+  "celebration.continueBtn": "رائع، لنواصل!",
+  "celebration.imageAlt": "بيكل يحتفل",
+} satisfies Record<keyof typeof ru, string>;

@@ -40,6 +40,7 @@ function Icon({ name }: { name: string }) {
 
 function CelebrationModal() {
   const { celebration, setCelebration } = useStore();
+  const { t: tr } = useI18n();
   const confetti = useMemo(() => {
     if (!celebration) return [];
     const colors = ['#22c55e', '#38bdf8', '#fbbf24', '#a855f7', '#f472b6'];
@@ -57,11 +58,11 @@ function CelebrationModal() {
       ))}
       <div className="celecard" onClick={(e) => e.stopPropagation()}>
         <div style={{ margin: '-24px -18px 12px', borderRadius: '24px 24px 0 0', overflow: 'hidden' }}>
-          <img src="./img/art_win.jpg" alt="Огурчик празднует" style={{ width: '100%', display: 'block', aspectRatio: '16/8', objectFit: 'cover' }} />
+          <img src="./img/art_win.jpg" alt={tr('celebration.imageAlt')} style={{ width: '100%', display: 'block', aspectRatio: '16/8', objectFit: 'cover' }} />
         </div>
         <Mascot size={120} mood="hype" />
         <h2 className="h1 mt8" style={{ color: '#fcd34d' }}>
-          {celebration.kind === 'chest' ? 'Сундук открыт!' : 'Новое достижение!'}
+          {celebration.kind === 'chest' ? tr('celebration.chestOpened') : tr('celebration.newAchievement')}
         </h2>
         <div className="col mt12" style={{ gap: 12 }}>
           {celebration.items.map((it, idx) => (
@@ -70,13 +71,13 @@ function CelebrationModal() {
               {it.subtitle && <div className="small muted mt8">{it.subtitle}</div>}
               {(it.coins ?? 0) > 0 && (
                 <div className="row mt8" style={{ justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span className="chip chip-gold">+{it.coins} монет</span>
+                  <span className="chip chip-gold">{tr('celebration.coinsReward', { n: it.coins ?? 0 })}</span>
                 </div>
               )}
             </div>
           ))}
         </div>
-        <button className="btn btn-primary btn-block mt16" onClick={() => setCelebration(null)}>Супер, продолжаем!</button>
+        <button className="btn btn-primary btn-block mt16" onClick={() => setCelebration(null)}>{tr('celebration.continueBtn')}</button>
       </div>
     </div>
   );

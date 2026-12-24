@@ -1,4 +1,4 @@
-export const ru: Record<string, string> = {
+export const ru = {
   "common.back": "← Назад",
   "common.cancel": "Отмена",
   "common.close": "Закрыть",
@@ -677,5 +677,10 @@ export const ru: Record<string, string> = {
   "legal.termsFairBody": "счёт повторений ведёт камера автоматически по видимой технике. Попытки обмана (накрутка счётчика, запросы мимо сервера) нарушают правила дуэлей и лиг.",
   "legal.termsCameraLead": "Результат работы камеры:",
   "legal.termsCameraBody": "точность зависит от освещения и положения телефона. Следуй подсказкам Огурчика о ракурсе и технике — так счёт будет максимально точным.",
-  "legal.termsAsIsBody": "Приложение предоставляется «как есть». Виртуальные монеты имеют только внутриигровую ценность и не выводятся в деньги."
+  "legal.termsAsIsBody": "Приложение предоставляется «как есть». Виртуальные монеты имеют только внутриигровую ценность и не выводятся в деньги.",
+  "celebration.chestOpened": "Сундук открыт!",
+  "celebration.newAchievement": "Новое достижение!",
+  "celebration.coinsReward": "Монеты: +{n}",
+  "celebration.continueBtn": "Супер, продолжаем!",
+  "celebration.imageAlt": "Огурчик празднует",
 };

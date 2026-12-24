@@ -1,6 +1,6 @@
-import type { LocaleDict } from '../i18n';
+import type { ru } from './ru';
 
-export const en: LocaleDict = {
+export const en = {
   "common.back": "Back",
   "common.cancel": "Cancel",
   "common.close": "Close",
@@ -592,7 +592,7 @@ export const en: LocaleDict = {
   "tickets.openBotBtn": "Open bot",
   "tickets.settleWin": "Victory! Attempt refunded + 1 bonus",
   "tickets.settleDraw": "Draw — attempt refunded",
-  "tickets.settleLose": "Defeat — attempt burned",
+  "tickets.settleLose": "Loss — one attempt used.",
   "tickets.balanceNow": "Attempts left: {n}",
   "tickets.playAgainTicket": "Play again (1 attempt)",
   "tickets.rematchBot": "Rematch bot (1 attempt)",
@@ -679,5 +679,10 @@ export const en: LocaleDict = {
   "legal.termsFairBody": "the camera counts repetitions automatically based on visible form. Cheating attempts (inflating the counter, bypassing server requests) violate duel and league rules.",
   "legal.termsCameraLead": "Camera accuracy:",
   "legal.termsCameraBody": "depends on lighting and phone placement. Follow Pickle’s tips on angle and technique for the most accurate count.",
-  "legal.termsAsIsBody": "The app is provided “as is”. Virtual coins have in-game value only and cannot be cashed out."
-};
+  "legal.termsAsIsBody": "The app is provided “as is”. Virtual coins have in-game value only and cannot be cashed out.",
+  "celebration.chestOpened": "Chest opened!",
+  "celebration.newAchievement": "New achievement!",
+  "celebration.coinsReward": "Coins: +{n}",
+  "celebration.continueBtn": "Great, let's keep going!",
+  "celebration.imageAlt": "Pickle celebrating",
+} satisfies Record<keyof typeof ru, string>;

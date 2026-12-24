@@ -1,6 +1,6 @@
-import type { LocaleDict } from '../i18n';
+import type { ru } from './ru';
 
-export const ja: LocaleDict = {
+export const ja = {
   "common.back": "戻る",
   "common.cancel": "キャンセル",
   "common.close": "閉じる",
@@ -679,5 +679,10 @@ export const ja: LocaleDict = {
   "legal.termsFairBody": "カメラが見た目のフォームから自動で回数をカウントします。不正行為（カウンターの水増し、サーバーを経由しない通信）はデュエルやリーグの規則違反です。",
   "legal.termsCameraLead": "カメラの精度について：",
   "legal.termsCameraBody": "照明やスマホの置き方によって変わります。角度やフォームに関するピクルスのヒントに従うと、より正確にカウントされます。",
-  "legal.termsAsIsBody": "本アプリは「現状のまま」提供されます。仮想コインはゲーム内でのみ有効で、現金化はできません。"
-};
+  "legal.termsAsIsBody": "本アプリは「現状のまま」提供されます。仮想コインはゲーム内でのみ有効で、現金化はできません。",
+  "celebration.chestOpened": "チェストを開けました！",
+  "celebration.newAchievement": "新しい実績！",
+  "celebration.coinsReward": "コイン：+{n}",
+  "celebration.continueBtn": "よし、続けよう！",
+  "celebration.imageAlt": "ピクルスのお祝い",
+} satisfies Record<keyof typeof ru, string>;

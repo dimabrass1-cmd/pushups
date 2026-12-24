@@ -9,13 +9,15 @@ import { useStore } from '../lib/store';
 import { haptic, shareUrl, copyText, tgUserName } from '../lib/telegram';
 import type { ChallengeInfo, Quest, WorkoutResult } from '../lib/types';
 import { getSharedLandmarker, preloadPoseModel } from '../lib/posePreload';
-import { clearRejectedWorkouts, flushPendingWorkouts, getPendingWorkouts, getRejectedWorkouts, subscribePendingWorkouts } from '../lib/pendingWorkouts';
+import { clearRejectedWorkouts, getPendingWorkouts, getRejectedWorkouts } from '../lib/pendingWorkouts';
 import { isPlausibleScoreDelta, isJoinStatusAcceptable, isPlausibleP2PScore, isTransientBotStartFailure, isValidMatchId, matchesDuelMid, sanitizeBotSchedule, selectReusableBotSession } from '../lib/duelProtocol';
 import { computeWorkoutDurationSec, saveWorkoutWithFallback } from '../lib/workoutSync';
 import type { BotStartAttempt } from '../lib/duelProtocol';
 import { CameraGuide } from './CameraGuide';
-import { useI18n, SPEECH_LANG } from '../lib/i18n';
-import type { LangCode } from '../lib/i18n';
+import { useI18n } from '../lib/i18n';
+import { useAudioFeedback } from '../hooks/useAudioFeedback';
+import { useWorkoutQueueSync } from '../hooks/useWorkoutQueueSync';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { DuelShopModal } from '../components/DuelShopModal';
 import {
   EXERCISES, EMOS, INITIAL_HUD, MILESTONES, RANKED_BOT_FALLBACK_SEC,
@@ -32,9 +34,7 @@ import { WorkoutResultModal } from '../components/train/WorkoutResultModal';
 import { DuelResultModal } from '../components/train/DuelResultModal';
 
 export function TrainPage({ search, go }: { search: Record<string, string>; go: (to: string) => void }) {
-  const { t: tr, lang } = useI18n();
-  const langRef = useRef<LangCode>(lang);
-  langRef.current = lang;
+  const { t: tr } = useI18n();
   const trRef = useRef(tr);
   trRef.current = tr;
   const {
@@ -75,11 +75,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const cameraOnRef = useRef(false);
   const [camStatus, setCamStatus] = useState<CamStatus>('off');
   const [camError, setCamError] = useState<string | null>(null);
-  const [soundOn, setSoundOn] = useState(() => {
-    try { return localStorage.getItem('pb_sound_v1') !== '0'; } catch { return true; }
-  });
-  const soundOnRef = useRef(soundOn);
-  soundOnRef.current = soundOn;
+  const { soundOn, toggleSound, unlockAudio, playTone, speak } = useAudioFeedback();
 
   const [hud, setHud] = useState<HudState>(INITIAL_HUD);
   const [goalDone, setGoalDone] = useState(false);
@@ -104,12 +100,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const [viewHelpOpen, setViewHelpOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const exMenuRef = useRef<HTMLDivElement | null>(null);
-  const [pendingCount, setPendingCount] = useState(() => getPendingWorkouts().length);
-  const [rejectedCount, setRejectedCount] = useState(() => getRejectedWorkouts().length);
-  const [sendingPending, setSendingPending] = useState(false);
-  const sendingPendingRef = useRef(false);
   const [manualSyncOk, setManualSyncOk] = useState(false);
   const finishKeyRef = useRef('');
+  const {
+    pendingCount, setPendingCount, rejectedCount, setRejectedCount,
+    sendingPending, syncPendingNow,
+  } = useWorkoutQueueSync({ finishOpen, finishKeyRef, setSummary, setManualSyncOk, recordWorkout });
   const userStoppedCamRef = useRef(false);
   const autoCamTriedRef = useRef(false);
 
@@ -157,7 +153,6 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     try { (engineRef.current as any).setViewMode?.('side'); } catch {}
   }
 
-  const audioCtxRef = useRef<AudioContext | null>(null);
   const startedAtRef = useRef<number | null>(null);
   const prevEngineRepsRef = useRef(0);
   const prevCurSetRef = useRef(0);
@@ -236,51 +231,6 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const handleDataRef = useRef<(e: unknown, conn: DataConnection) => void>(() => {});
   const roundTickRef = useRef<(nowPerf: number) => void>(() => {});
   const finalizeRoundRef = useRef<(opts?: { forcedOutcome?: 'win' | 'lose' | 'draw'; reason?: string }) => void>(() => {});
-
-  const unlockAudio = useCallback(() => {
-    try {
-      if (!audioCtxRef.current) {
-        const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (Ctx) audioCtxRef.current = new Ctx();
-      }
-      if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') void audioCtxRef.current.resume();
-    } catch { /* audio is optional */ }
-  }, []);
-
-  const playTone = useCallback((freqFrom: number, freqTo: number, dur: number, volume = 0.16) => {
-    if (!soundOnRef.current) return;
-    try {
-      unlockAudio();
-      const ctx = audioCtxRef.current;
-      if (!ctx) return;
-      const t = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freqFrom, t);
-      osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqTo), t + dur);
-      gain.gain.setValueAtTime(0.001, t);
-      gain.gain.exponentialRampToValueAtTime(volume, t + 0.012);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t);
-      osc.stop(t + dur + 0.02);
-    } catch { /* ignore */ }
-  }, [unlockAudio]);
-
-  const speak = useCallback((text: string) => {
-    if (!soundOnRef.current) return;
-    try {
-      if (!('speechSynthesis' in window)) return;
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = SPEECH_LANG[langRef.current] || 'ru-RU';
-      u.rate = 1.3;
-      u.volume = 0.9;
-      window.speechSynthesis.speak(u);
-    } catch { /* ignore */ }
-  }, []);
 
   const resetDuelMatchBinding = useCallback(() => {
     roundStartSeqRef.current += 1;
@@ -596,14 +546,6 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     return () => document.removeEventListener('pointerdown', onDown);
   }, [exMenuOpen]);
 
-  // Sync pending queue counter with local queue updates
-  useEffect(() => {
-    const update = () => { setPendingCount(getPendingWorkouts().length); setRejectedCount(getRejectedWorkouts().length); };
-    const unsub = subscribePendingWorkouts(update);
-    window.addEventListener('online', update);
-    return () => { unsub(); window.removeEventListener('online', update); };
-  }, []);
-
   // Challenge preload + forced exercise (reuse store list before network)
   useEffect(() => {
     if (mode !== 'challenge' || !chCode) return;
@@ -650,15 +592,6 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       playTone(660, 1320, 0.22, 0.16);
     }
   }, [hud.reps, goalTarget, mode, mascotSay, playTone]);
-
-  const toggleSound = () => {
-    const next = !soundOn;
-    setSoundOn(next);
-    soundOnRef.current = next;
-    try { localStorage.setItem('pb_sound_v1', next ? '1' : '0'); } catch { /* ignore */ }
-    if (!next && 'speechSynthesis' in window) window.speechSynthesis.cancel();
-    if (next) { unlockAudio(); playTone(880, 1180, 0.08); }
-  };
 
   useEffect(() => {
     if (!isExercise(search.ex) || search.ex === exRef.current) return;
@@ -1925,34 +1858,6 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setPeerNonce((n) => n + 1);
   };
 
-  const syncPendingNow = useCallback(async (manual = false) => {
-    if (sendingPendingRef.current) return;
-    sendingPendingRef.current = true;
-    setSendingPending(true);
-    try {
-      await flushPendingWorkouts(recordWorkout as any, { silent: true });
-      setRejectedCount(getRejectedWorkouts().length);
-      const remainingList = getPendingWorkouts();
-      setPendingCount(remainingList.length);
-      const stillPendingCurrent = remainingList.some((p) => p.key === finishKeyRef.current);
-      if (!stillPendingCurrent) {
-        setSummary((s) => (s && s.offline ? { ...s, offline: false } : s));
-        if (manual) setManualSyncOk(true);
-      }
-    } finally {
-      sendingPendingRef.current = false;
-      setSendingPending(false);
-    }
-  }, [recordWorkout]);
-
-  // Auto-resend pending workouts from open result modal only when network comes back
-  useEffect(() => {
-    if (!finishOpen || pendingCount <= 0) return;
-    const onOnline = () => { void syncPendingNow(true); };
-    window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
-  }, [finishOpen, pendingCount, syncPendingNow]);
-
   const finishSet = async () => {
     if (recordedRef.current || finishing) return;
     const eng = engineRef.current;
@@ -2025,7 +1930,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     go(mode === 'duel' || mode === 'ranked' ? '/duel' : '/');
   };
 
-  // Full unmount cleanup — camera tracks, RAF, peers, timers, speech, audio (shared model stays alive)
+  // Full unmount cleanup — camera tracks, RAF, peers, timers (speech/audio cleaned up in useAudioFeedback, shared model stays alive)
   useEffect(() => {
     return () => {
       unmountedRef.current = true;
@@ -2050,8 +1955,6 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       emojiTimersRef.current.forEach((id) => clearTimeout(id));
       emojiTimersRef.current.clear();
       landmarkerRef.current = null;
-      if (audioCtxRef.current) { try { void audioCtxRef.current.close(); } catch { /* ignore */ } }
-      try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch { /* ignore */ }
     };
   }, []);
 
@@ -2075,12 +1978,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const duelLike = mode === 'duel' || mode === 'ranked';
   const roundBusy = roundPhase === 'countdown' || roundPhase === 'active';
   const duelFullscreenCam = duelLike && roundBusy && cameraOn;
-  useEffect(() => {
-    if (!duelFullscreenCam) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => { document.body.style.overflow = prevOverflow; };
-  }, [duelFullscreenCam]);
+  useBodyScrollLock(duelFullscreenCam);
   useEffect(() => {
     const bg = bgVideoRef.current;
     if (!duelFullscreenCam || !bg) return;

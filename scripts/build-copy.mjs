@@ -16,21 +16,16 @@ if (builtKb > MAX_BUNDLE_KB) {
   process.exit(1);
 }
 
-fs.rmSync(path.join(root, 'assets'), { recursive: true, force: true });
-for (const f of fs.readdirSync(root)) {
-  if (f === 'icon.png' || /^icon-.*\.png$/.test(f)) {
-    fs.rmSync(path.join(root, f), { force: true });
+for (const dirName of ['assets', 'img', 'models']) {
+  fs.rmSync(path.join(root, dirName), { recursive: true, force: true });
+  const builtDir = path.join(dist, dirName);
+  if (fs.existsSync(builtDir)) {
+    fs.cpSync(builtDir, path.join(root, dirName), { recursive: true });
   }
 }
-
-fs.rmSync(path.join(root, 'img'), { recursive: true, force: true });
-if (fs.existsSync(path.join(dist, 'img'))) {
-  fs.cpSync(path.join(dist, 'img'), path.join(root, 'img'), { recursive: true });
-}
+fs.rmSync(path.join(root, 'icon.png'), { force: true });
 for (const f of fs.readdirSync(root)) {
-  if (/^icon-.*\.png$/.test(f) || f === 'icon.png') {
-    fs.rmSync(path.join(root, f), { force: true });
-  }
+  if (/^icon-.*\.png$/.test(f)) fs.rmSync(path.join(root, f), { force: true });
 }
 
 const legacyEntry = `<!doctype html>
@@ -53,4 +48,4 @@ const legacyEntry = `<!doctype html>
 
 fs.writeFileSync(path.join(root, 'index1-arena.html'), builtHtml, 'utf8');
 fs.writeFileSync(path.join(root, 'index.html'), legacyEntry, 'utf8');
-console.log('Built index1-arena.html (KB):', Math.round(Buffer.byteLength(builtHtml) / 1024), '+ lightweight index.html entry');
+console.log('Built index1-arena.html (KB):', Math.round(Buffer.byteLength(builtHtml) / 1024), '+ lightweight index.html entry, img/ and models/');

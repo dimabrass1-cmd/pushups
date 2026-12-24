@@ -1,6 +1,6 @@
-import type { LocaleDict } from '../i18n';
+import type { ru } from './ru';
 
-export const pt: LocaleDict = {
+export const pt = {
   "common.back": "Voltar",
   "common.cancel": "Cancelar",
   "common.close": "Fechar",
@@ -679,5 +679,10 @@ export const pt: LocaleDict = {
   "legal.termsFairBody": "a câmera conta as repetições automaticamente pela técnica visível. Tentativas de trapaça (inflar o contador, burlar requisições do servidor) violam as regras de duelos e ligas.",
   "legal.termsCameraLead": "Precisão da câmera:",
   "legal.termsCameraBody": "depende da iluminação e da posição do celular. Siga as dicas do Pickle sobre ângulo e técnica para uma contagem mais precisa.",
-  "legal.termsAsIsBody": "O aplicativo é fornecido «no estado em que se encontra». As moedas virtuais têm valor apenas dentro do jogo e não podem ser convertidas em dinheiro."
-};
+  "legal.termsAsIsBody": "O aplicativo é fornecido «no estado em que se encontra». As moedas virtuais têm valor apenas dentro do jogo e não podem ser convertidas em dinheiro.",
+  "celebration.chestOpened": "Baú aberto!",
+  "celebration.newAchievement": "Nova conquista!",
+  "celebration.coinsReward": "Moedas: +{n}",
+  "celebration.continueBtn": "Ótimo, vamos continuar!",
+  "celebration.imageAlt": "Pickle comemorando",
+} satisfies Record<keyof typeof ru, string>;

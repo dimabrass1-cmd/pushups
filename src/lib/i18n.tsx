@@ -46,7 +46,7 @@ function lookup(
   let base = dictionaries[lang]?.[key];
   if (base === undefined && lang !== 'ru') base = dictionaries.en?.[key];
   if (base === undefined && defaultValue !== undefined) base = defaultValue;
-  if (base === undefined && lang === 'ru') base = ru[key];
+  if (base === undefined && lang === 'ru') base = (ru as Record<string, string>)[key];
   return applyParams(base ?? key, params);
 }
 

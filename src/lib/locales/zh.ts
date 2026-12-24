@@ -1,6 +1,6 @@
-import type { LocaleDict } from '../i18n';
+import type { ru } from './ru';
 
-export const zh: LocaleDict = {
+export const zh = {
   "common.back": "返回",
   "common.cancel": "取消",
   "common.close": "关闭",
@@ -679,5 +679,10 @@ export const zh: LocaleDict = {
   "legal.termsFairBody": "摄像头根据可见动作自动计数。作弊行为（刷计数器、绕过服务器请求）违反对决和联赛规则。",
   "legal.termsCameraLead": "摄像头计数效果：",
   "legal.termsCameraBody": "取决于光线和手机摆放位置。按照小黄瓜关于角度和动作的提示操作，计数会更准确。",
-  "legal.termsAsIsBody": "本应用按「现状」提供。虚拟金币仅具游戏内价值，不能兑换为现金。"
-};
+  "legal.termsAsIsBody": "本应用按「现状」提供。虚拟金币仅具游戏内价值，不能兑换为现金。",
+  "celebration.chestOpened": "宝箱已开启！",
+  "celebration.newAchievement": "新成就解锁！",
+  "celebration.coinsReward": "金币：+{n}",
+  "celebration.continueBtn": "太棒了，继续加油！",
+  "celebration.imageAlt": "小黄瓜在庆祝",
+} satisfies Record<keyof typeof ru, string>;

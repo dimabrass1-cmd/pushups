@@ -1,6 +1,6 @@
-import type { LocaleDict } from '../i18n';
+import type { ru } from './ru';
 
-export const es: LocaleDict = {
+export const es = {
   "common.back": "Volver",
   "common.cancel": "Cancelar",
   "common.close": "Cerrar",
@@ -679,5 +679,10 @@ export const es: LocaleDict = {
   "legal.termsFairBody": "la cámara cuenta las repeticiones automáticamente según la técnica visible. Los intentos de trampa (inflar el contador, hacer peticiones fuera del servidor) infringen las reglas de los duelos y las ligas.",
   "legal.termsCameraLead": "Precisión de la cámara:",
   "legal.termsCameraBody": "depende de la iluminación y la posición del teléfono. Sigue los consejos de Pepinillo sobre el encuadre y la técnica para un conteo lo más exacto posible.",
-  "legal.termsAsIsBody": "La aplicación se ofrece «tal cual». Las monedas virtuales solo tienen valor dentro del juego y no se pueden canjear por dinero."
-};
+  "legal.termsAsIsBody": "La aplicación se ofrece «tal cual». Las monedas virtuales solo tienen valor dentro del juego y no se pueden canjear por dinero.",
+  "celebration.chestOpened": "¡Cofre abierto!",
+  "celebration.newAchievement": "¡Nuevo logro!",
+  "celebration.coinsReward": "Monedas: +{n}",
+  "celebration.continueBtn": "¡Genial, seguimos!",
+  "celebration.imageAlt": "Pepinillo celebrando",
+} satisfies Record<keyof typeof ru, string>;

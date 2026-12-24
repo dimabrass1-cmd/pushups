@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 const LANGS = ['en', 'ru', 'zh', 'pt', 'es', 'ja', 'ko', 'ar'];
 
@@ -136,4 +137,37 @@ test('pushMessages exposes helpers and covers all 8 locales for every template',
   assert.match(pm.streakRiskMessage('ru', 22), /22 дня под/);
   assert.match(pm.streakRiskMessage('ru', 25), /25 дней под/);
   assert.match(pm.streakRiskMessage('ru', 11), /11 дней под/);
+});
+
+test('all locales share exact placeholder sets and localized celebration strings; App.tsx has no hardcoded celebration copy', () => {
+  const placeholders = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(',');
+  const celebKeys = [
+    'celebration.chestOpened', 'celebration.newAchievement', 'celebration.coinsReward',
+    'celebration.continueBtn', 'celebration.imageAlt',
+  ];
+  for (const k of Object.keys(dicts.ru)) {
+    const expected = placeholders(dicts.ru[k]);
+    for (const code of LANGS) {
+      assert.equal(placeholders(dicts[code][k]), expected, `placeholder mismatch ${code}:${k}`);
+    }
+  }
+  for (const k of celebKeys) {
+    for (const code of LANGS) {
+      assert.ok(typeof dicts[code][k] === 'string' && dicts[code][k].length > 1, `${code} missing ${k}`);
+      if (code !== 'ru') assert.notEqual(dicts[code][k], dicts.ru[k], `${code}:${k} untranslated`);
+    }
+  }
+  const app = fs.readFileSync('src/App.tsx', 'utf8');
+  for (const s of ['Сундук открыт!', 'Новое достижение!', 'монет</span>', 'Супер, продолжаем!']) {
+    assert.ok(!app.includes(s), `hardcoded Russian string in App.tsx: ${s}`);
+  }
+});
+
+test('MediaPipe model is bundled locally and posePreload has WASM/model fallbacks', () => {
+  assert.equal(fs.statSync('public/models/pose_landmarker_full.task').size, 9398198);
+  const src = fs.readFileSync('src/lib/posePreload.ts', 'utf8');
+  assert.match(src, /\.\/models\/pose_landmarker_full\.task/);
+  assert.match(src, /storage\.googleapis\.com/);
+  assert.match(src, /cdn\.jsdelivr\.net/);
+  assert.match(src, /unpkg\.com/);
 });
