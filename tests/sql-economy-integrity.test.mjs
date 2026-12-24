@@ -410,7 +410,7 @@ test('bot session refunds: <45s paid refund restores ticket once and blocks fini
   const staleLobbyUser = await newUser('stl', { tickets: 10 });
   const staleLobbyMid = randomUUID();
   const staleLobby = await call('pb_duel_match_create', [staleLobbyUser, staleLobbyMid, 'push', null, true]);
-  await rows(`UPDATE duel_matches SET created_at = now() - interval '40 minutes' WHERE id IN ($1, $2)`, [staleActive.mid, staleLobbyMid]);
+  await rows(`UPDATE duel_matches SET created_at = now() - interval '40 minutes', started_at = CASE WHEN status = 'active' THEN now() - interval '35 minutes' ELSE NULL END WHERE id IN ($1, $2)`, [staleActive.mid, staleLobbyMid]);
 
   const clean1 = await call('pb_cleanup_stale_duels', []);
   assert.equal(clean1.ok, true);
@@ -436,7 +436,7 @@ test('bot session refunds: <45s paid refund restores ticket once and blocks fini
   assert.equal((await profile(staleLobbyUser)).duel_tickets, 10);
 
   const clean2 = await call('pb_cleanup_stale_duels', []);
-  assert.deepEqual(clean2, { ok: true, matchesCancelled: 0, botSessionsClosed: 0 });
+  assert.deepEqual(clean2, { ok: true, matchesCancelled: 0, botSessionsClosed: 0, matchesFinalized: 0 });
 });
 
 test('stake=false friendly matches return match outcome to UI but grant zero ELO, XP, coins, wins, or streak', async () => {
@@ -495,27 +495,21 @@ test('stake=false friendly matches return match outcome to UI but grant zero ELO
   assert.equal((await rows('SELECT count(*)::int AS n FROM streak_days WHERE user_id IN ($1, $2)', [a, b]))[0].n, 0);
 });
 
-test('stake=true timeout: non-reporting leaver forfeits, consistent dual timeout reports compare scores, both-vanished refunds', async () => {
+test('stake=true timeout: no-report timeout poll refunds both, submitted report forfeits absent opponent, consistent dual timeout compares scores', async () => {
   const a = await newUser('tmA', { tickets: 10, push: 1200 });
   const b = await newUser('tmB', { tickets: 10, push: 1000 });
 
-  // Leaver A never reports at all; B signals timeout with submit=false and its own valid partial score.
+  // Neither side filed a score report (submit=false must not synthesize p_self): both-vanished timeout refunds both.
   const m1 = await makeP2P(a, b, true);
   const aTicketsBefore = (await profile(a)).duel_tickets;
   const bTicketsBefore = (await profile(b)).duel_tickets;
   await rows(`UPDATE duel_matches SET started_at = now() - interval '70 seconds' WHERE id = $1`, [m1.mid]);
-  const forfeit = await call('pb_report_match_duel', [b, m1.mid, 12, 12, 65, false, false, true]);
-  assert.equal(forfeit.ok, true);
-  assert.equal(forfeit.applied, true);
-  assert.equal(forfeit.forfeit, true);
-  assert.equal(forfeit.myResult, 'win');
-  assert.equal(forfeit.myScore, 12);
-  assert.equal(forfeit.oppScore, 0);
-  assert.ok(forfeit.delta > 0);
-  assert.equal((await profile(b)).elo_push, 1000 + forfeit.delta);
-  assert.ok((await profile(a)).elo_push < 1200);
-  assert.equal((await profile(b)).duel_tickets, bTicketsBefore + 2);
-  assert.equal((await profile(a)).duel_tickets, aTicketsBefore);
+  const noSelfReport = await call('pb_report_match_duel', [b, m1.mid, 12, 12, 65, false, false, true]);
+  assert.equal(noSelfReport.ok, true);
+  assert.equal(noSelfReport.cancelled, true);
+  assert.equal(noSelfReport.applied, false);
+  assert.equal((await profile(b)).duel_tickets, bTicketsBefore + 1);
+  assert.equal((await profile(a)).duel_tickets, aTicketsBefore + 1);
 
   // Reporter already filed a normal report; opponent vanishes -> forfeit on later timeout poll.
   const m2 = await makeP2P(a, b, true);

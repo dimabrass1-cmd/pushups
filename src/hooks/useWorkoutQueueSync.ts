@@ -26,23 +26,35 @@ export function useWorkoutQueueSync({ finishOpen, finishKeyRef, setSummary, setM
 
   const syncPendingNow = useCallback(async (manual = false) => {
     if (sendingPendingRef.current) return;
+    const keyAtStart = finishKeyRef.current;
     sendingPendingRef.current = true;
     setSendingPending(true);
+    if (manual) setManualSyncOk(false);
     try {
-      await flushPendingWorkouts(recordWorkout as any, { silent: true });
+      const res = await flushPendingWorkouts(recordWorkout as any, { silent: true });
       setRejectedCount(getRejectedWorkouts().length);
       const remainingList = getPendingWorkouts();
       setPendingCount(remainingList.length);
-      const stillPendingCurrent = remainingList.some((p) => p.key === finishKeyRef.current);
-      if (!stillPendingCurrent) {
-        setSummary((s) => (s && s.offline ? { ...s, offline: false } : s));
-        if (manual) setManualSyncOk(true);
+
+      if (!keyAtStart || finishKeyRef.current !== keyAtStart) return;
+      const rejectedList = getRejectedWorkouts();
+      const rejectedKeys = res?.rejectedKeys ?? [];
+      const isRejected = rejectedList.some((r) => r.key === keyAtStart) || rejectedKeys.includes(keyAtStart);
+      if (isRejected) {
+        setSummary((s) => (s && finishKeyRef.current === keyAtStart ? { ...s, offline: false, rejected: true } : s));
+        return;
+      }
+
+      const stillPending = remainingList.some((p) => p.key === keyAtStart);
+      if (!res?.skippedOffline && !stillPending) {
+        setSummary((s) => (s && s.offline && finishKeyRef.current === keyAtStart ? { ...s, offline: false } : s));
+        if (manual && finishKeyRef.current === keyAtStart) setManualSyncOk(true);
       }
     } finally {
       sendingPendingRef.current = false;
       setSendingPending(false);
     }
-  }, [recordWorkout]);
+  }, [finishKeyRef, recordWorkout, setManualSyncOk, setSummary]);
 
   useEffect(() => {
     if (!finishOpen || pendingCount <= 0) return;

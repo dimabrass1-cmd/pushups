@@ -51,10 +51,11 @@ test('buildLeaverSurrenderPayload returns null without matchId or initData', () 
   assert.equal(buildLeaverSurrenderPayload({ ...base, initData: '' }), null);
 });
 
-test('shouldSendLeaverSurrender only fires for unfinalized active ranked rounds with matchId', () => {
+test('shouldSendLeaverSurrender only fires for unfinalized countdown/active ranked rounds with matchId', () => {
   const base = { mode: 'ranked', roundPhase: 'active', alreadyFinalized: false, duelMatchId: 'm1', matchBoundOrStarted: true };
   assert.equal(shouldSendLeaverSurrender(base), true);
-  for (const roundPhase of ['idle', 'countdown', 'finished']) {
+  assert.equal(shouldSendLeaverSurrender({ ...base, roundPhase: 'countdown' }), true);
+  for (const roundPhase of ['idle', 'finished']) {
     assert.equal(shouldSendLeaverSurrender({ ...base, roundPhase }), false);
   }
   assert.equal(shouldSendLeaverSurrender({ ...base, alreadyFinalized: true }), false);
@@ -79,7 +80,7 @@ test('isAllowedRelayControlMessage enforces mid binding for relay control types 
 
   assert.equal(isAllowedRelayControlMessage('surrender', 'm2', 'm1'), false);
   assert.equal(isAllowedRelayControlMessage('final', 'm2', 'm1'), false);
-  assert.equal(isAllowedRelayControlMessage('start', 'm2', 'm1'), false);
+  assert.equal(isAllowedRelayControlMessage('start', 'm2', 'm1'), true, 'next-round start with a fresh mid must be admitted');
 
   assert.equal(isAllowedRelayControlMessage('surrender', undefined, 'm1'), false);
   assert.equal(isAllowedRelayControlMessage('final', null, 'm1'), false);
@@ -91,10 +92,14 @@ test('isAllowedRelayControlMessage enforces mid binding for relay control types 
   assert.equal(isAllowedRelayControlMessage('start', 'm1', null), true);
   assert.equal(isAllowedRelayControlMessage('start', undefined, null), false);
 
-  for (const t of ['hi', 'emo', 'n', 'ready', 'bound', 'join_failed']) {
+  for (const t of ['hi', 'emo', 'ready', 'bound', 'join_failed']) {
     assert.equal(isAllowedRelayControlMessage(t, undefined, 'm1'), true);
     assert.equal(isAllowedRelayControlMessage(t, 'other', 'm1'), true);
   }
+  assert.equal(isAllowedRelayControlMessage('n', 'm1', 'm1'), true);
+  assert.equal(isAllowedRelayControlMessage('n', undefined, 'm1'), false);
+  assert.equal(isAllowedRelayControlMessage('n', 'other', 'm1'), false);
+  assert.equal(isAllowedRelayControlMessage('n', undefined, null), true);
 });
 
 test('createTrackEndedHandler fires onStop and onError once only while active', () => {

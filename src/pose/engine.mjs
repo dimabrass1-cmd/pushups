@@ -143,8 +143,7 @@ export class RepEngine {
     this.hintKey = 'start_cam';
     this.depthPct = 0;
     this.formIssue = null;
-    this.goodReps = 0;
-    this.quality = 100;
+    this.rejectedCycles = 0;
     this.minSeenAngle = 180;
     this.maxDropSeen = 0;
     this.maxLiftSeen = 0;
@@ -207,7 +206,6 @@ export class RepEngine {
     this.curSet = this.curSet === 0 ? 1 : this.curSet + 1;
     this.reps += 1;
     this.bestSet = Math.max(this.bestSet, this.curSet);
-    this.goodReps += 1;
     this.lastRepTs = nowMs;
     this._repEvents += 1;
     const ev = { type: 'rep', reps: this.reps, bestSet: this.bestSet, ts: nowMs, ...repExtra };
@@ -499,6 +497,7 @@ export class RepEngine {
         this._emit({}, nowMs, out, cfg);
         this.hintKey = out.repEvent ? 'counted' : 'too_fast';
       } else {
+        this.rejectedCycles += 1;
         this.hintKey = blockHint && !out.repEvent ? blockHint : (!durOk ? 'too_fast' : (!formOk && hipIssue ? hipIssue : 'lower_more'));
       }
       this.phase = 'up';
@@ -641,6 +640,7 @@ export class RepEngine {
           this._emit({}, nowMs, out, cfg);
           this.hintKey = out.repEvent ? 'counted' : 'too_fast';
         } else {
+          this.rejectedCycles += 1;
           this.hintKey = !durOk ? 'too_fast' : (!kneeDepthOk ? 'squat_deeper' : 'squat_drop_more');
         }
         this.phase = 'up';
@@ -756,6 +756,7 @@ export class RepEngine {
           this._emit({}, nowMs, out, cfg);
           this.hintKey = out.repEvent ? 'counted' : 'too_fast';
         } else {
+          this.rejectedCycles += 1;
           this.hintKey = !peakOk ? 'situp_higher' : (durOk ? 'lie_back_down' : 'situp_hold_top');
         }
         this.phase = 'lying';
@@ -774,8 +775,8 @@ export class RepEngine {
   }
 
   qualityPct() {
-    if (!this.reps) return 100;
-    return Math.round((this.goodReps / this.reps) * 100);
+    const attempts = this.reps + this.rejectedCycles;
+    return attempts > 0 ? Math.round((this.reps / attempts) * 100) : 100;
   }
 
   summary() {

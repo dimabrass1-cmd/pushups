@@ -143,7 +143,7 @@ async function notifyChallengeEvent(db: ReturnType<typeof admin>, ev: Record<str
   const code = String(ev.code || '');
   const type = String(ev.type || '');
   if (!code) return;
-  const kind = type === 'opponent_win' ? `ch_beat_${code}` : `ch_att_${code}`;
+  const kind = type === 'opponent_win' ? `ch_beat_${code}` : type === 'draw' ? `ch_draw_${code}` : `ch_att_${code}`;
   if (type === 'attempt' && ev.notify === false) return;
   const { data: existing } = await db.from('push_log').select('id').eq('kind', kind).limit(1);
   if (existing && existing.length) return;
@@ -468,14 +468,19 @@ Deno.serve(async (req: Request) => {
         return await sendRpc('pb_refund_duel_ticket', { p_session_id: sessionId, p_uid: uid });
       }
       case 'get_duel_tickets': {
-        const { data: t } = await db.rpc('pb_ensure_duel_tickets', { p_uid: uid });
-        return Response.json({ ok: true, duelTickets: Number(t ?? 0) }, { headers: CORS });
+        const { data: t, error: tErr } = await db.rpc('pb_ensure_duel_tickets', { p_uid: uid });
+        if (tErr || typeof t !== 'number' || !Number.isFinite(t) || t < 0) {
+          console.error('pb_ensure_duel_tickets failed', (tErr as { code?: string } | null | undefined)?.code || 'bad_result');
+          return Response.json({ ok: false, error: 'server_error' }, { status: 500, headers: CORS });
+        }
+        return Response.json({ ok: true, duelTickets: t }, { headers: CORS });
       }
       case 'create_duel_invoice': {
+        const pack = body.pack === undefined ? 5 : body.pack;
+        if (pack !== 5 && pack !== 15) return badRequest('bad pack');
         if (!allowDuelInvoice(uid)) {
           return Response.json({ ok: false, error: 'rate_limited', retryAfterSec: 60 }, { status: 429, headers: CORS });
         }
-        const pack = Number(body.pack) === 15 ? 15 : 5;
         const tickets = pack;
         const stars = pack === 15 ? 120 : 50;
         const copy = buildInvoiceCopy(pack === 15 ? 15 : 5, body.lang);

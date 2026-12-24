@@ -117,6 +117,7 @@ interface PushCopy {
   challengeBtn: string;
   challengeWin: string;
   challengeAttempt: string;
+  challengeDraw: string;
   friend: string;
   rival: string;
   mascot: string;
@@ -138,6 +139,7 @@ const COPY: Record<PushLocale, PushCopy> = {
     challengeBtn: '🥒 Ответить на вызов',
     challengeWin: '💪 <b>{actor} побил твой вызов!</b>\nСделал {oppReps} {exName} против твоих {creatorReps}. Огурчик говорит: «Реванш? Я в тебя верю!»',
     challengeAttempt: '👀 {actor} попробовал побить твои {creatorReps} {exName}, но остановился на {oppReps}. Пока твой результат держится!',
+    challengeDraw: '🤝 <b>Ничья!</b>\n{actor} повторил твой результат: {oppReps} против {creatorReps} {exName}. Силы равны!',
     friend: 'Друг',
     rival: 'Соперник',
     mascot: 'Огурчик',
@@ -157,6 +159,7 @@ const COPY: Record<PushLocale, PushCopy> = {
     challengeBtn: '🥒 Answer the Challenge',
     challengeWin: '💪 <b>{actor} beat your challenge!</b>\nThey did {oppReps} {exName} against your {creatorReps}. Pickle says: “Rematch? I believe in you!”',
     challengeAttempt: '👀 {actor} tried to beat your {creatorReps} {exName}, but stopped at {oppReps}. Your result still holds!',
+    challengeDraw: '🤝 <b>It\'s a draw!</b>\n{actor} matched your {creatorReps} {exName} with {oppReps}. Evenly matched!',
     friend: 'A friend',
     rival: 'Opponent',
     mascot: 'Pickle',
@@ -176,6 +179,7 @@ const COPY: Record<PushLocale, PushCopy> = {
     challengeBtn: '🥒 接受挑战',
     challengeWin: '💪 <b>{actor} 打破了你的挑战！</b>\n对方完成了 {oppReps} 次{exName}，你的是 {creatorReps} 次。小黄瓜说：“再来一局复仇吗？我相信你！”',
     challengeAttempt: '👀 {actor} 想打破你的 {creatorReps} 次{exName}纪录，但停在了 {oppReps} 次。你的纪录仍然保持！',
+    challengeDraw: '🤝 <b>平局！</b>\n{actor} 完成了 {oppReps} 次{exName}，与你的 {creatorReps} 次平分秋色！',
     friend: '好友',
     rival: '对手',
     mascot: '小黄瓜',
@@ -195,6 +199,7 @@ const COPY: Record<PushLocale, PushCopy> = {
     challengeBtn: '🥒 Responder ao Desafio',
     challengeWin: '💪 <b>{actor} bateu seu desafio!</b>\nFez {oppReps} {exName} contra os seus {creatorReps}. O Pepino diz: “Revanche? Acredito em você!”',
     challengeAttempt: '👀 {actor} tentou bater seus {creatorReps} {exName}, mas parou em {oppReps}. Seu resultado ainda está valendo!',
+    challengeDraw: '🤝 <b>Empate no desafio!</b>\n{actor} também fez {oppReps} {exName} contra os seus {creatorReps}. Forças iguais!',
     friend: 'Um amigo',
     rival: 'Adversário',
     mascot: 'Pepino',
@@ -214,6 +219,7 @@ const COPY: Record<PushLocale, PushCopy> = {
     challengeBtn: '🥒 Responder al desafío',
     challengeWin: '💪 <b>¡{actor} superó tu desafío!</b>\nHizo {oppReps} {exName} frente a tus {creatorReps}. Pepino dice: «¿Revancha? ¡Creo en ti!»',
     challengeAttempt: '👀 {actor} intentó superar tus {creatorReps} {exName}, pero se quedó en {oppReps}. ¡Tu récord sigue intacto!',
+    challengeDraw: '🤝 <b>¡Empate en el desafío!</b>\n{actor} también hizo {oppReps} {exName} frente a tus {creatorReps}. ¡Tablas!',
     friend: 'Un amigo',
     rival: 'Rival',
     mascot: 'Pepino',
@@ -233,6 +239,7 @@ const COPY: Record<PushLocale, PushCopy> = {
     challengeBtn: '🥒 チャレンジに応える',
     challengeWin: '💪 <b>{actor}があなたのチャレンジを上回りました！</b>\n{exName}で{oppReps}回、あなたの{creatorReps}回を超えました。キュウリくんより：「リベンジする？君ならできる！」',
     challengeAttempt: '👀 {actor}が{creatorReps}回の{exName}記録に挑戦しましたが、{oppReps}回で止まりました。あなたの記録はまだ保持されています！',
+    challengeDraw: '🤝 <b>引き分け！</b>\n{actor}も{exName}を{oppReps}回こなし、あなたの{creatorReps}回と並びました！',
     friend: '友達',
     rival: 'ライバル',
     mascot: 'キュウリくん',
@@ -252,6 +259,7 @@ const COPY: Record<PushLocale, PushCopy> = {
     challengeBtn: '🥒 챌린지에 응하기',
     challengeWin: '💪 <b>{actor}님이 챌린지를 돌파했어요!</b>\n{exName} {oppReps}개로 당신의 {creatorReps}개를 넘었습니다. 오이돌이가 말해요: “리벤지? 믿고 있어요!”',
     challengeAttempt: '👀 {actor}님이 {exName} {creatorReps}개 기록에 도전했지만 {oppReps}개에서 멈췄어요. 아직 기록이 지켜지고 있습니다!',
+    challengeDraw: '🤝 <b>무승부!</b>\n{actor}님도 {exName} {oppReps}개를 완료해 당신의 {creatorReps}개 기록과 비겼어요!',
     friend: '도전자',
     rival: '상대',
     mascot: '오이돌이',
@@ -271,6 +279,7 @@ const COPY: Record<PushLocale, PushCopy> = {
     challengeBtn: '🥒 الرد على التحدي',
     challengeWin: '💪 <b>{actor} تغلب على تحديك!</b>\nالنتيجة: {oppReps} مقابل {creatorReps} ({exName}). يقول خيارو: «جولة ثأر؟ أنا أؤمن بك!»',
     challengeAttempt: '👀 {actor} حاول تحطيم رقمك في {exName} (الهدف: {creatorReps})، لكنه توقف عند {oppReps} فقط. نتيجتك ما زالت صامدة!',
+    challengeDraw: '🤝 <b>تعادل في التحدي!</b>\n{actor} أنجز أيضاً {oppReps} ({exName}) مقابل {creatorReps} لك. قوة متكافئة!',
     friend: 'صديق',
     rival: 'المنافس',
     mascot: 'خيارو',
@@ -381,10 +390,17 @@ export function challengeAttempt(locale: unknown, opts: ChallengeMessageInput): 
   return { text: fmt(c.challengeAttempt, challengeParams(locale, opts)), button: c.challengeBtn };
 }
 
+export function challengeDraw(locale: unknown, opts: ChallengeMessageInput): { text: string; button: string } {
+  const c = pushCopy(locale);
+  return { text: fmt(c.challengeDraw, challengeParams(locale, opts)), button: c.challengeBtn };
+}
+
 export function challengeNotification(
   locale: unknown,
   type: string,
   opts: ChallengeMessageInput,
 ): { text: string; button: string } {
-  return type === 'opponent_win' ? challengeWin(locale, opts) : challengeAttempt(locale, opts);
+  if (type === 'opponent_win') return challengeWin(locale, opts);
+  if (type === 'draw') return challengeDraw(locale, opts);
+  return challengeAttempt(locale, opts);
 }

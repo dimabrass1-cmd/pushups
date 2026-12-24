@@ -64,6 +64,12 @@ function createHarness(opts = {}) {
       return '';
     },
     rpc: async (fn, params) => {
+      if (fn === 'pb_claim_bot_update') {
+        return { data: { outcome: 'process', token: '11111111-1111-4111-8111-111111111111' }, error: null };
+      }
+      if (fn === 'pb_finish_bot_update') {
+        return { data: true, error: null };
+      }
       rpcCalls.push({ fn, params });
       if (rpcImpl) return rpcImpl(fn, params);
       return { data: { ok: true } };
@@ -288,4 +294,164 @@ test('bot strings are plain literals without b64 and preserve Russian copy', () 
   assert.ok(!/\bb64\s*\(/.test(webhookSrc));
   assert.equal(T.ru.payAlready, 'Оплата уже учтена — попытки на твоём счету!');
   assert.ok(T.ru.paySuccess.includes('Оплата прошла!'));
+});
+
+function startTextHarness(opts = {}) {
+  const tgCalls = [];
+  const updates = [];
+  const storedLocale = opts.storedLocale;
+  const uid = '11111111-1111-4111-8111-111111111111';
+  const mockDb = {
+    from(table) {
+      if (table !== 'profiles') return {};
+      return {
+        select(cols) {
+          assert.equal(cols, 'locale');
+          return {
+            eq(col, val) {
+              assert.equal(col, 'telegram_id');
+              assert.equal(typeof val, 'number');
+              return {
+                async maybeSingle() {
+                  return { data: storedLocale ? { locale: storedLocale } : null, error: null };
+                },
+              };
+            },
+          };
+        },
+        update(patch) {
+          return {
+            async eq(col, val) {
+              updates.push({ patch, col, val });
+              return { error: opts.updateError ? { message: 'update failed' } : null };
+            },
+          };
+        },
+      };
+    },
+    rpc: async (fn, params) => {
+      assert.equal(fn, 'pb_ensure_profile');
+      assert.equal(params.p_tg_id, 777);
+      if (opts.rpcError) return { data: null, error: { message: 'rpc down' } };
+      return { data: opts.nullUid ? null : uid, error: null };
+    },
+  };
+  const deps = {
+    getDb: () => mockDb,
+    appUrl: 'https://example.com/app/',
+    getSecret: async (key) => (key === 'webhook_secret' ? WEBHOOK_SECRET : BOT_TOKEN),
+    rpc: async (fn) => {
+      if (fn === 'pb_claim_bot_update') return { data: { outcome: 'process', token: uid }, error: null };
+      return { data: true, error: null };
+    },
+    fetchFn: async (url, init) => {
+      const body = JSON.parse(init.body);
+      tgCalls.push({ url, body });
+      if (opts.tgFail) return { ok: false, status: 502, json: async () => ({ ok: false }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: {} }) };
+    },
+  };
+  return { deps, tgCalls, updates };
+}
+
+function privateTextUpdate(text, languageCode = 'en') {
+  return {
+    update_id: 9,
+    message: {
+      message_id: 20,
+      chat: { id: 555, type: 'private' },
+      from: { id: 777, first_name: 'Alex', username: 'alex', language_code: languageCode },
+      text,
+    },
+  };
+}
+
+test('webhook: /start returns 500 on ensure-profile RPC error and on bot_started update error, sends nothing', async () => {
+  const prevErr = console.error;
+  console.error = () => {};
+  try {
+    for (const opts of [{ rpcError: true }, { nullUid: true }, { updateError: true }]) {
+      const h = startTextHarness(opts);
+      const res = await handleWebhook(makeReq(privateTextUpdate('/start')), h.deps);
+      assert.equal(res.status, 500, JSON.stringify(opts));
+      assert.equal(h.tgCalls.length, 0);
+    }
+    const rpcFail = startTextHarness({ rpcError: true });
+    const rRpc = await handleWebhook(makeReq(privateTextUpdate('/start')), rpcFail.deps);
+    assert.equal(rRpc.status, 500);
+    assert.equal(rpcFail.updates.length, 0);
+
+    const updFail = startTextHarness({ updateError: true });
+    const rUpd = await handleWebhook(makeReq(privateTextUpdate('/start')), updFail.deps);
+    assert.equal(rUpd.status, 500);
+    assert.equal(updFail.updates.length, 1);
+    assert.deepEqual(updFail.updates[0].patch, { bot_started: true });
+  } finally {
+    console.error = prevErr;
+  }
+});
+
+test('webhook: /start returns 500 on Telegram failure and 200 + bot_started=true on success', async () => {
+  const failH = startTextHarness({ tgFail: true });
+  assert.equal((await handleWebhook(makeReq(privateTextUpdate('/start')), failH.deps)).status, 500);
+  assert.equal(failH.tgCalls.length, 1);
+
+  const okH = startTextHarness();
+  const ok = await handleWebhook(makeReq(privateTextUpdate('/start ru')), okH.deps);
+  assert.equal(ok.status, 200);
+  assert.equal(okH.tgCalls.length, 1);
+  assert.equal(okH.updates.length, 1);
+  assert.deepEqual(okH.updates[0], { patch: { bot_started: true }, col: 'id', val: '11111111-1111-4111-8111-111111111111' });
+});
+
+test('webhook: fallback non-command reply returns 500 on Telegram failure and 200 on success', async () => {
+  const failH = startTextHarness({ tgFail: true });
+  assert.equal((await handleWebhook(makeReq(privateTextUpdate('hello there')), failH.deps)).status, 500);
+
+  const okH = startTextHarness();
+  assert.equal((await handleWebhook(makeReq(privateTextUpdate('hello there')), okH.deps)).status, 200);
+  assert.equal(okH.tgCalls.length, 1);
+});
+
+test('webhook: stored profiles.locale wins over Telegram language_code for start, payment, and pre-checkout', async () => {
+  const startH = startTextHarness({ storedLocale: 'ja' });
+  assert.equal((await handleWebhook(makeReq(privateTextUpdate('/start', 'en')), startH.deps)).status, 200);
+  assert.equal(startH.tgCalls[0].body.text, T.ja.welcome.replace('{name}', 'Alex'));
+
+  const invalidLangH = startTextHarness({ storedLocale: 'xx-invalid' });
+  assert.equal((await handleWebhook(makeReq(privateTextUpdate('/start', 'pt-BR')), invalidLangH.deps)).status, 200);
+  assert.equal(invalidLangH.tgCalls[0].body.text, T.pt.welcome.replace('{name}', 'Alex'));
+
+  for (const already of [false, true]) {
+    const h = startTextHarness({ storedLocale: 'ko' });
+    const deps = {
+      ...h.deps,
+      rpc: async (fn) => {
+        if (fn === 'pb_claim_bot_update') return { data: { outcome: 'process', token: '11111111-1111-4111-8111-111111111111' }, error: null };
+        if (fn === 'pb_finish_bot_update') return { data: true, error: null };
+        assert.equal(fn, 'pb_credit_duel_payment');
+        return { data: { ok: true, already, tickets: 5, duelTickets: 12 } };
+      },
+    };
+    const res = await handleWebhook(makeReq(paymentUpdate()), deps);
+    assert.equal(res.status, 200);
+    assert.equal(h.tgCalls.length, 1);
+    const expected = already ? T.ko.payAlready : T.ko.paySuccess.replace('{tickets}', '5').replace('{balance}', '12');
+    assert.equal(h.tgCalls[0].body.text, expected);
+  }
+
+  const preH = startTextHarness({ storedLocale: 'es' });
+  const preDeps = {
+    ...preH.deps,
+    rpc: async (fn) => {
+      if (fn === 'pb_claim_bot_update') return { data: { outcome: 'process', token: '11111111-1111-4111-8111-111111111111' }, error: null };
+      if (fn === 'pb_finish_bot_update') return { data: true, error: null };
+      assert.equal(fn, 'pb_check_pre_checkout');
+      return { data: false, error: null };
+    },
+  };
+  const preRes = await handleWebhook(makeReq(preCheckoutUpdate()), preDeps);
+  assert.equal(preRes.status, 200);
+  assert.equal(preH.tgCalls[0].body.ok, false);
+  assert.equal(preH.tgCalls[0].body.error_message, T.es.preErr);
 });

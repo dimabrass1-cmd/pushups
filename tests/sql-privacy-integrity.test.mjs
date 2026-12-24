@@ -169,23 +169,27 @@ test('privacy ACLs: zero public policies/grants, anon & authenticated denied, se
 });
 
 test('pb_ensure_duel_tickets preserves purchased tickets above 50 on daily reset and tops up low balances', async () => {
-  const u1 = await newUser('tk80y', { tickets: 80, dayOffset: -1 });
+  const u1 = await newUser('tk80y', { tickets: 80, dayOffset: 0 });
+  await rows(`UPDATE public.profiles SET duel_tickets_day = (now() AT TIME ZONE 'UTC')::date - 1 WHERE id = $1`, [u1]);
   const r1 = await call('pb_ensure_duel_tickets', [u1]);
   assert.equal(r1, 80);
   const p1 = await profile(u1);
   assert.equal(p1.duel_tickets, 80);
-  const today1 = await rows('SELECT public.pb_local_today($1) AS d', [u1]);
+  const today1 = await rows(`SELECT (now() AT TIME ZONE 'UTC')::date AS d`);
   assert.equal(p1.duel_tickets_day.toISOString().slice(0, 10), today1[0].d.toISOString().slice(0, 10));
 
-  const u2 = await newUser('tk1y', { tickets: 1, dayOffset: -1 });
+  const u2 = await newUser('tk1y', { tickets: 1, dayOffset: 0 });
+  await rows(`UPDATE public.profiles SET duel_tickets_day = (now() AT TIME ZONE 'UTC')::date - 1 WHERE id = $1`, [u2]);
   assert.equal(await call('pb_ensure_duel_tickets', [u2]), 3);
   assert.equal((await profile(u2)).duel_tickets, 3);
 
   const u3 = await newUser('tk80t', { tickets: 80, dayOffset: 0 });
+  await rows(`UPDATE public.profiles SET duel_tickets_day = (now() AT TIME ZONE 'UTC')::date WHERE id = $1`, [u3]);
   assert.equal(await call('pb_ensure_duel_tickets', [u3]), 80);
   assert.equal((await profile(u3)).duel_tickets, 80);
 
-  const u4 = await newUser('tk0y', { tickets: 0, dayOffset: -1 });
+  const u4 = await newUser('tk0y', { tickets: 0, dayOffset: 0 });
+  await rows(`UPDATE public.profiles SET duel_tickets_day = (now() AT TIME ZONE 'UTC')::date - 1 WHERE id = $1`, [u4]);
   assert.equal(await call('pb_ensure_duel_tickets', [u4]), 3);
 });
 

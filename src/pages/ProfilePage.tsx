@@ -589,7 +589,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
                       color: '#4ade80',
                       fontWeight: 700,
                     } : undefined}
-                    onClick={() => { setLang(item.code); haptic('light'); }}
+                    onClick={() => { setLang(item.code); void saveSettings({}).catch(() => {}); haptic('light'); }}
                   >
                     {item.native}{active ? ' ✓' : ''}
                   </button>

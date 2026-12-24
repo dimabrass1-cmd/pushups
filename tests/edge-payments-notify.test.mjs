@@ -11,6 +11,7 @@ import {
   streakRiskMessage,
   challengeWin,
   challengeAttempt,
+  challengeNotification,
 } from '../supabase/functions/_shared/pushMessages.ts';
 
 const LANGS = ['ru', 'en', 'zh', 'pt', 'es', 'ja', 'ko', 'ar'];
@@ -164,11 +165,14 @@ test('invoiceCopy covers all 8 locales with correct pack numbers, no placeholder
         assert.doesNotMatch(s, /[{}]/, `unreplaced brace in ${lang}.${key}: ${s}`);
         if (lang !== 'ru') assert.doesNotMatch(s, /[Ѐ-ӿ]/, `Cyrillic leaked into ${lang}.${key}: ${s}`);
       }
+      assert.ok(copy.title.length >= 1 && copy.title.length <= 32, `${lang} title length ${copy.title.length} out of 1..32: ${copy.title}`);
+      assert.ok(copy.description.length <= 255, `${lang} description too long: ${copy.description.length}`);
     }
     assert.ok(buildInvoiceCopy(5, lang).title.includes('5'));
   }
 
-  assert.equal(buildInvoiceCopy(5, 'ru').title, 'Pushup Battle — попытки дуэлей: +5');
+  assert.equal(buildInvoiceCopy(5, 'ru').title, 'Pushup Battle — +5 попыток');
+  assert.equal(buildInvoiceCopy(15, 'ru').title, 'Pushup Battle — +15 попыток');
   assert.equal(buildInvoiceCopy(5, 'ru').description, '+5 попыток для рейтинговых дуэлей. Победа возвращает попытку и даёт ещё +1 бонусную!');
   assert.equal(buildInvoiceCopy(15, 'ru').label, '+15 попыток дуэлей');
 
@@ -213,7 +217,7 @@ test('pb-api create_duel_invoice sends localized invoice copy, payload/stars sha
   assert.doesNotMatch(jaCall.title + jaCall.description, /[Ѐ-ӿ]/);
   assert.equal(jaCall.prices[0].amount, 120);
   assert.equal(frCall.title, enCall.title);
-  assert.equal(ruCall.title, 'Pushup Battle — попытки дуэлей: +5');
+  assert.equal(ruCall.title, 'Pushup Battle — +5 попыток');
   assert.ok(tgInvoiceCalls.every((c) => c.url.includes('/createInvoiceLink') && c.signal instanceof AbortSignal));
 
   const prevErr = console.error;
@@ -371,11 +375,15 @@ test('webhook handleWebhook pre_checkout returns 500 when Telegram answer fails 
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': 'whsec' },
       body: JSON.stringify({
+        update_id: 555001,
         pre_checkout_query: { id: 'pcq1', from: { id: 5, language_code: 'es' }, invoice_payload: 'duel_abc', currency: 'XTR', total_amount: 50 },
       }),
     }), {
       getSecret: async (k) => (k === 'webhook_secret' ? 'whsec' : BOT_TOKEN),
-      rpc: async () => ({ data: true, error: null }),
+      rpc: async (fn) => {
+        if (fn === 'pb_claim_bot_update') return { data: { outcome: 'process', token: 'tok' }, error: null };
+        return { data: true, error: null };
+      },
       appUrl: 'https://example.test/',
       fetchFn: async (_url, init) => {
         assert.ok(init.signal instanceof AbortSignal);
@@ -452,4 +460,70 @@ test('webhook T dictionaries have identical keys/placeholders and canonical masc
       assert.ok(!allT.includes(OLD_AR2));
     }
   }
+});
+
+test('pb-api challenge draw push uses ch_draw_ kind and draw copy after attempt push already sent', async (t) => {
+  const pushLogRows = [];
+  const origFrom = globalThis.__PB_NOTIFY_MOCK_DB.from;
+  globalThis.__PB_NOTIFY_MOCK_DB.from = (table) => {
+    if (table === 'push_log') {
+      let kindFilter = null;
+      const c = {
+        select() { return c; },
+        eq(col, val) { if (col === 'kind') kindFilter = val; return c; },
+        async limit() { return { data: pushLogRows.filter((r) => r.kind === kindFilter).map(() => ({ id: 1 })), error: null }; },
+        async insert(row) { pushLogRows.push(row); return { data: null, error: null }; },
+      };
+      return c;
+    }
+    if (table === 'profiles') {
+      return {
+        select() {
+          return {
+            eq() {
+              return { async maybeSingle() { return { data: { telegram_id: 424242, push_enabled: true, bot_started: true, locale: 'en' }, error: null }; } };
+            },
+          };
+        },
+      };
+    }
+    return origFrom(table);
+  };
+  t.after(() => { globalThis.__PB_NOTIFY_MOCK_DB.from = origFrom; });
+
+  let currentEv = { type: 'attempt', oppReps: 20, creatorReps: 30 };
+  rpcResults.pb_record_workout = () => ({
+    data: {
+      ok: true,
+      duplicate: false,
+      challengeEvent: { ...currentEv, creatorId: 'creator-uid-1', code: 'ch_abc1234567', exercise: 'push' },
+    },
+    error: null,
+  });
+  t.after(() => { delete rpcResults.pb_record_workout; });
+
+  await withMockedInvoiceFetch(t);
+  tgInvoiceCalls.length = 0;
+  const tgId = nextTgId++;
+
+  const r1 = await serveHandler(reqFor(tgId, 'record_workout', { exercise: 'push', reps: 20, durationSec: 25, bestSet: 20 }));
+  assert.equal(r1.status, 200);
+  assert.equal((await r1.json()).ok, true);
+  assert.equal(tgInvoiceCalls.length, 1);
+  assert.ok(tgInvoiceCalls[0].url.endsWith('/sendMessage'));
+  assert.deepEqual(pushLogRows.map((r) => r.kind), ['ch_att_ch_abc1234567']);
+
+  currentEv = { type: 'draw', oppReps: 30, creatorReps: 30 };
+  const r2 = await serveHandler(reqFor(tgId, 'record_workout', { exercise: 'push', reps: 30, durationSec: 40, bestSet: 30 }));
+  assert.equal(r2.status, 200);
+  assert.equal((await r2.json()).ok, true);
+  assert.equal(tgInvoiceCalls.length, 2, 'draw push must not be suppressed by earlier attempt push');
+  const expectedDraw = challengeNotification('en', 'draw', { oppReps: 30, creatorReps: 30, exercise: 'push' }).text;
+  assert.equal(tgInvoiceCalls[1].body.text, expectedDraw);
+  assert.notEqual(tgInvoiceCalls[1].body.text, tgInvoiceCalls[0].body.text);
+  assert.deepEqual(pushLogRows.map((r) => r.kind), ['ch_att_ch_abc1234567', 'ch_draw_ch_abc1234567']);
+
+  const r3 = await serveHandler(reqFor(tgId, 'record_workout', { exercise: 'push', reps: 30, durationSec: 40, bestSet: 30 }));
+  assert.equal(r3.status, 200);
+  assert.equal(tgInvoiceCalls.length, 2, 'repeat draw push dedupes on ch_draw_ kind');
 });

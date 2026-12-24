@@ -116,7 +116,7 @@ test('drainOutbox(20) returns oldest 20 and keeps remainder for next flush', () 
   assert.deepEqual(t.drainOutbox(20), []);
 });
 
-test('requeueFailed puts unsent batch back at front in order and caps at max 30', () => {
+test('requeueFailed restores unsent order and on overflow drops oldest n ticks instead of tail control/new items', () => {
   const t = new RoomRelayTransport('requeuetag');
   for (let i = 1; i <= 5; i++) t.enqueueRelay({ t: 'ready', i });
   const batch = t.drainOutbox(3); // 1,2,3
@@ -124,13 +124,34 @@ test('requeueFailed puts unsent batch back at front in order and caps at max 30'
   t.requeueFailed(batch);
   assert.deepEqual(t.drainOutbox(20).map((m) => m.i), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 
-  for (let i = 11; i <= 40; i++) t.enqueueRelay({ t: 'n', n: i });
-  const failed = Array.from({ length: 35 }, (_, k) => ({ t: 'n', n: 1000 + k }));
-  t.requeueFailed(failed, 30);
-  const after = t.drainOutbox(40);
-  assert.equal(after.length, 30);
-  assert.equal(after[0].n, 1000);
-  assert.equal(after[29].n, 1029);
+  const u = new RoomRelayTransport('requeueMix');
+  for (let i = 1; i <= 20; i++) u.enqueueRelay(u.tagWithRid({ t: 'n', n: i }));
+  const batch2 = u.drainOutbox(20);
+  for (let i = 21; i <= 25; i++) u.enqueueRelay(u.tagWithRid({ t: 'n', n: i }));
+  for (let i = 1; i <= 5; i++) u.enqueueRelay(u.tagWithRid({ t: 'final', i }));
+  u.requeueFailed(batch2, 30);
+  const all = u.drainOutbox(40);
+  assert.equal(all.length, 30);
+  assert.equal(all.filter((m) => m.t === 'final').length, 5, 'all control messages preserved');
+
+  const v = new RoomRelayTransport('requeueOverflow');
+  for (let i = 1; i <= 25; i++) v.enqueueRelay(v.tagWithRid({ t: 'n', n: i }));
+  const failedBatch = v.drainOutbox(25);
+  for (let i = 1; i <= 5; i++) v.enqueueRelay(v.tagWithRid({ t: 'surrender', i }));
+  for (let i = 26; i <= 35; i++) v.enqueueRelay(v.tagWithRid({ t: 'n', n: i }));
+  v.requeueFailed(failedBatch, 30);
+  const kept = v.drainOutbox(40);
+  assert.equal(kept.length, 30);
+  assert.equal(kept.filter((m) => m.t === 'surrender').length, 5, 'control messages never dropped for n ticks');
+  const keptN = kept.filter((m) => m.t === 'n').map((m) => m.n);
+  assert.equal(keptN[keptN.length - 1], 35, 'newest n tick kept');
+  assert.ok(!keptN.includes(1) && keptN.includes(11), 'oldest n ticks evicted first');
+
+  const dedupT = new RoomRelayTransport('requeueDedup');
+  const taggedA = dedupT.tagWithRid({ t: 'final', n: 3 });
+  dedupT.enqueueRelay(taggedA);
+  dedupT.requeueFailed([taggedA]);
+  assert.equal(dedupT.drainOutbox(10).length, 1, 'requeue does not duplicate same _rid already in outbox');
 });
 
 test('outbox overflow drops oldest non-control n messages before control messages', () => {
@@ -150,18 +171,17 @@ test('outbox overflow drops oldest non-control n messages before control message
   assert.deepEqual(c.map((m) => m.i), Array.from({ length: 30 }, (_, i) => i + 2));
 });
 
-test('acceptIncoming rejects invalid shapes and invalid _rid, passes missing _rid', () => {
+test('acceptIncoming rejects invalid shapes, missing _rid and invalid _rid', () => {
   const t = new RoomRelayTransport('validtag');
   for (const bad of [null, undefined, 123, 'str', true, [], [{ _rid: 'abcd:1' }]]) {
     assert.equal(t.acceptIncoming(bad), null);
   }
-  for (const badRid of ['short', 'a:b', 'tag_with_too_long_tag:1', 'abcd:12345678901', 'abcd:1:2', 42, null]) {
+  for (const badRid of ['short', 'a:b', 'tag_with_too_long_tag:1', 'abcd:12345678901', 'abcd:1:2', 42, null, undefined]) {
     assert.equal(t.acceptIncoming({ t: 'hi', _rid: badRid }), null);
   }
-  const legacy = { t: 'hi', n: 1 };
-  const out = t.acceptIncoming(legacy);
-  assert.deepEqual(out, legacy);
-  assert.notEqual(out, legacy);
+  const untagged = { t: 'hi', n: 1 };
+  assert.equal(t.acceptIncoming(untagged), null, 'messages without _rid must not bypass relay dedup');
+  assert.equal(untagged._rid, undefined, 'input not mutated');
   const tagged = { t: 'hi', _rid: 'validtag:77' };
   assert.deepEqual(t.acceptIncoming(tagged), { t: 'hi' });
   assert.equal(tagged._rid, 'validtag:77', 'input not mutated');

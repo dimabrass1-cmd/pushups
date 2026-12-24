@@ -17,7 +17,8 @@ export function computeWorkoutDurationSec(exercise: string, reps: number, elapse
 export type SaveWorkoutOutcome =
   | { status: 'ok'; result: any }
   | { status: 'rejected'; error: string }
-  | { status: 'queued'; key: string };
+  | { status: 'queued'; key: string }
+  | { status: 'failed' };
 
 export async function saveWorkoutWithFallback(
   args: {
@@ -78,7 +79,7 @@ export async function saveWorkoutWithFallback(
     return { status: 'rejected', error: reason };
   }
 
-  enqueuePendingWorkout({
+  const persisted = enqueuePendingWorkout({
     key,
     exercise,
     reps,
@@ -87,5 +88,6 @@ export async function saveWorkoutWithFallback(
     context: context || 'free',
     challengeCode,
   });
+  if (!persisted) return { status: 'failed' };
   return { status: 'queued', key };
 }

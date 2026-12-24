@@ -8,7 +8,7 @@ type InvoiceLang = 'ru' | 'en' | 'zh' | 'pt' | 'es' | 'ja' | 'ko' | 'ar';
 
 export const INVOICE_COPY: Record<InvoiceLang, InvoiceCopy> = {
   ru: {
-    title: 'Pushup Battle — попытки дуэлей: +{t}',
+    title: 'Pushup Battle — +{t} попыток',
     description: '+{t} попыток для рейтинговых дуэлей. Победа возвращает попытку и даёт ещё +1 бонусную!',
     label: '+{t} попыток дуэлей',
   },
@@ -23,12 +23,12 @@ export const INVOICE_COPY: Record<InvoiceLang, InvoiceCopy> = {
     label: '{t} 次对决机会',
   },
   pt: {
-    title: 'Pushup Battle — +{t} tentativas de duelo',
+    title: 'Pushup Battle — +{t} duelos',
     description: '+{t} tentativas para duelos. Vitória devolve uma tentativa e dá mais +1 de bônus!',
     label: '+{t} tentativas de duelo',
   },
   es: {
-    title: 'Pushup Battle — +{t} intentos de duelo',
+    title: 'Pushup Battle — +{t} intentos',
     description: '+{t} intentos para duelos. ¡Una victoria te devuelve el intento y da +1 extra!',
     label: '+{t} intentos de duelo',
   },
@@ -43,7 +43,7 @@ export const INVOICE_COPY: Record<InvoiceLang, InvoiceCopy> = {
     label: '대결 횟수 +{t}',
   },
   ar: {
-    title: 'Pushup Battle — محاولات مبارزة: +{t}',
+    title: 'Pushup Battle — +{t} محاولة',
     description: '+{t} محاولة لمبارزاتك. الفوز يعيد محاولتك ويمنحك +1 إضافية!',
     label: '+{t} محاولة مبارزة',
   },

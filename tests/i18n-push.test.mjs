@@ -131,6 +131,14 @@ test('pushMessages exposes helpers and covers all 8 locales for every template',
       assert.ok(att.text.length > 10);
       if (locale !== 'ru') assert.notEqual(ch.text, pm.challengeNotification('ru', type, { oppReps: 31, creatorReps: 30, exercise: 'push' }).text);
     }
+
+    const drawOpts = { oppReps: 30, creatorReps: 30, exercise: 'push', opponentName: 'Bob' };
+    const draw = pm.challengeNotification(locale, 'draw', drawOpts);
+    assert.equal(draw.text, pm.challengeDraw(locale, drawOpts).text);
+    assert.ok(draw.text.includes('30') && !draw.text.includes('{'));
+    assert.notEqual(draw.text, pm.challengeNotification(locale, 'attempt', drawOpts).text);
+    assert.notEqual(draw.text, pm.challengeNotification(locale, 'opponent_win', drawOpts).text);
+    if (locale !== 'ru') assert.notEqual(draw.text, pm.challengeNotification('ru', 'draw', drawOpts).text);
   }
 
   assert.match(pm.streakRiskMessage('ru', 21), /21 день под/);
@@ -160,6 +168,17 @@ test('all locales share exact placeholder sets and localized celebration strings
   const app = fs.readFileSync('src/App.tsx', 'utf8');
   for (const s of ['Сундук открыт!', 'Новое достижение!', 'монет</span>', 'Супер, продолжаем!']) {
     assert.ok(!app.includes(s), `hardcoded Russian string in App.tsx: ${s}`);
+  }
+});
+
+test('pushMessages challenge templates share exact placeholder parity across all 8 locales', () => {
+  const ph = (s) => [...String(s).matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(',');
+  for (const key of ['challengeWin', 'challengeAttempt', 'challengeDraw']) {
+    const base = ph(pm.pushCopy('en')[key]);
+    assert.ok(base.length > 0);
+    for (const locale of LANGS) {
+      assert.equal(ph(pm.pushCopy(locale)[key]), base, `${locale}.${key} placeholder mismatch`);
+    }
   }
 });
 

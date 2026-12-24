@@ -36,6 +36,15 @@ export function decideInvoicePoll({
   return decideBalancePoll(balanceInput);
 }
 
+export function decideKnownInvoicePoll({
+  invoicePaid,
+  lastInvoicePaid,
+  ...balanceFields
+}: BalancePollInput & { invoicePaid?: boolean; lastInvoicePaid?: boolean }): BalancePollDecision {
+  const effective = invoicePaid ?? lastInvoicePaid;
+  return decideInvoicePoll({ ...balanceFields, invoicePaid: effective === true });
+}
+
 export function purchaseStatusTextKey(
   kind: 'checking' | 'pending',
   invoicePaid: boolean | undefined,

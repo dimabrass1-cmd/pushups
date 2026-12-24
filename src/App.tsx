@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useStore } from './lib/store';
-import { clearStartParam, getStartParam } from './lib/telegram';
+import { clearStartParam, getStartParam, onTelegramBackButton, setTelegramBackButtonVisible } from './lib/telegram';
 import { roomStartParamToTrainRoute } from './lib/roomInvite';
 import { Mascot } from './game/mascot';
 import { HomePage } from './pages/HomePage';
@@ -158,6 +158,25 @@ export default function App() {
   }, [route.raw]);
 
   useEffect(() => { window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior }); }, [route.path]);
+
+  const rootTab = route.path === '/' || route.path === '/league' || route.path === '/duel' || route.path === '/profile';
+  useEffect(() => {
+    if (rootTab) {
+      setTelegramBackButtonVisible(false);
+      return;
+    }
+    const off = onTelegramBackButton(() => {
+      if (route.path === '/train') {
+        window.dispatchEvent(new CustomEvent('pb-telegram-back'));
+      } else if (route.path === '/privacy' || route.path === '/terms' || route.path === '/wardrobe') {
+        go('/profile');
+      } else {
+        go('/');
+      }
+    });
+    setTelegramBackButtonVisible(true);
+    return () => { off(); setTelegramBackButtonVisible(false); };
+  }, [route.path, rootTab, go]);
 
   // Deep link routing from ?startapp= (Telegram start_param)
   useEffect(() => {

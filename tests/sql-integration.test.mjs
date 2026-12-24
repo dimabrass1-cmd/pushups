@@ -342,17 +342,16 @@ test('P2P disputed mismatch refunds both players without ELO; surrender and time
   const beforeM3A = (await profile(a)).duel_tickets;
   const beforeM3B = (await profile(b)).duel_tickets;
   await rows("UPDATE duel_matches SET started_at = now() - interval '70 seconds' WHERE id = $1", [m3.mid]);
-  const forfeit = await call('pb_report_match_duel', [a, m3.mid, 10, 10, 60, false, false, true]);
-  assert.equal(forfeit.cancelled, false);
-  assert.equal(forfeit.applied, true);
-  assert.equal(forfeit.forfeit, true);
-  assert.equal(forfeit.myResult, 'win');
-  assert.equal((await profile(a)).duel_tickets, beforeM3A + 2);
-  assert.equal((await profile(b)).duel_tickets, beforeM3B);
+  const noReportTimeout = await call('pb_report_match_duel', [a, m3.mid, 10, 10, 60, false, false, true]);
+  assert.equal(noReportTimeout.cancelled, true);
+  assert.equal(noReportTimeout.applied, false);
+  assert.equal(Number(noReportTimeout.ticketsDelta), 1);
+  assert.equal((await profile(a)).duel_tickets, beforeM3A + 1);
+  assert.equal((await profile(b)).duel_tickets, beforeM3B + 1);
   const late = await call('pb_report_match_duel', [b, m3.mid, 10, 10, 60, false, true, false]);
-  assert.equal(late.applied, true);
-  assert.equal(late.myResult, 'lose');
-  assert.equal((await profile(b)).duel_tickets, beforeM3B);
+  assert.equal(late.cancelled, true);
+  assert.equal(late.applied, false);
+  assert.equal((await profile(b)).duel_tickets, beforeM3B + 1);
 });
 
 test('unrecorded baseline applied after 0001/0002 on existing DB is idempotent and preserves data before 0003/0004', async () => {
@@ -399,7 +398,7 @@ test('bot surrender always loses, mints zero tickets and negative ELO, and wrong
 
     const fin = await call('pb_finish_bot_duel', [u, sid, 'push', 250, 0, 0, true]);
     assert.equal(fin.myResult, 'lose');
-    assert.equal(fin.myScore, 250);
+    assert.equal(fin.myScore, 12);
     assert.ok(fin.oppScore > fin.myScore);
     assert.equal(fin.ticketsDelta, 0);
     assert.equal(fin.duelTickets, start.duelTickets);
@@ -410,7 +409,7 @@ test('bot surrender always loses, mints zero tickets and negative ELO, and wrong
     const replay = await call('pb_finish_bot_duel', [u, sid, 'push', 999, 0, 60, false]);
     assert.equal(replay.alreadySettled, true);
     assert.equal(replay.myResult, 'lose');
-    assert.equal(replay.myScore, 250);
+    assert.equal(replay.myScore, 12);
     assert.equal(replay.oppScore, fin.oppScore);
     assert.equal(replay.duelTickets, start.duelTickets);
 

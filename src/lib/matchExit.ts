@@ -54,7 +54,7 @@ export function shouldSendLeaverSurrender(args: {
 }): boolean {
   return (
     args.mode === 'ranked' &&
-    args.roundPhase === 'active' &&
+    (args.roundPhase === 'active' || args.roundPhase === 'countdown') &&
     !args.alreadyFinalized &&
     typeof args.duelMatchId === 'string' &&
     args.duelMatchId.length > 0
@@ -75,9 +75,26 @@ export function isAllowedRelayControlMessage(type: string, mid: unknown, boundMi
     return hasBoundMid && mid === boundMid;
   }
   if (type === 'start') {
-    return hasBoundMid ? mid === boundMid : typeof mid === 'string' && mid.length > 0;
+    return typeof mid === 'string' && mid.trim().length > 0 && mid.length <= 128;
+  }
+  if (type === 'n') {
+    if (!hasBoundMid) return true;
+    return mid === boundMid;
   }
   return true;
+}
+
+export function shouldRetrySettleTimeout(r: unknown): boolean {
+  if (!r || typeof r !== 'object') return true;
+  const o = r as {
+    applied?: unknown; cancelled?: unknown; disputed?: unknown; waiting?: unknown; status?: unknown;
+    error?: unknown; httpStatus?: unknown;
+  };
+  if (o.applied === true || o.cancelled === true || o.disputed === true) return false;
+  if (o.waiting === true || o.status === 'waiting') return true;
+  if (isTransientMatchJoinError(r)) return true;
+  if (o.error === 'server_error' || o.error === 'rate_limited') return true;
+  return typeof o.httpStatus === 'number' && (o.httpStatus === 429 || o.httpStatus >= 500);
 }
 
 export function createTrackEndedHandler(deps: {

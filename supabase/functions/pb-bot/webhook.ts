@@ -123,6 +123,20 @@ export const T: Record<Lang, Record<string, string>> = {
   },
 };
 
+const BOT_LANGS: readonly string[] = ['ru', 'en', 'zh', 'pt', 'es', 'ja', 'ko', 'ar'];
+
+async function storedLocaleLang(db: any, tgId: unknown): Promise<Lang | null> {
+  if (!db || tgId === undefined || tgId === null) return null;
+  try {
+    const q = db.from('profiles').select('locale').eq('telegram_id', Number(tgId));
+    const res = typeof q?.maybeSingle === 'function' ? await q.maybeSingle() : await q;
+    const loc = String(res?.data?.locale || '').toLowerCase().split(/[-_]/)[0];
+    return BOT_LANGS.includes(loc) ? (loc as Lang) : null;
+  } catch {
+    return null;
+  }
+}
+
 function fill(tpl: string, vars: Record<string, string | number>): string {
   return tpl.replace(/\{(\w+)\}/g, (_m, k: string) => (vars[k] !== undefined ? String(vars[k]) : `{${k}}`));
 }
@@ -187,6 +201,175 @@ export async function callTelegram(
   }
 }
 
+interface ClaimedUpdateResult {
+  status: number;
+  errCode?: string;
+}
+
+const okResult = (): ClaimedUpdateResult => ({ status: 200 });
+
+async function handleClaimedUpdate(update: any, deps: WebhookDeps): Promise<ClaimedUpdateResult> {
+  const fetchFn = deps.fetchFn ?? fetch;
+
+  const mcm = update?.my_chat_member;
+  if (mcm) {
+    const status = mcm.new_chat_member?.status;
+    const oldStatus = mcm.old_chat_member?.status;
+    const chatId = mcm.chat?.id;
+    if (chatId !== undefined && chatId !== null) {
+      const db = deps.getDb?.();
+      if (db) {
+        if (status === 'kicked' || status === 'left') {
+          const { error } = await db.from('profiles').update({ bot_started: false }).eq('telegram_id', Number(chatId));
+          if (error) {
+            console.error('my_chat_member update failed', (error as { code?: string })?.code || 'db_error');
+            return { status: 500, errCode: 'db_error' };
+          }
+        } else if (status === 'member' && oldStatus !== 'member' && mcm.chat?.type === 'private') {
+          const { error } = await db.from('profiles').update({ bot_started: true }).eq('telegram_id', Number(chatId));
+          if (error) {
+            console.error('my_chat_member update failed', (error as { code?: string })?.code || 'db_error');
+            return { status: 500, errCode: 'db_error' };
+          }
+        }
+      }
+    }
+    return okResult();
+  }
+
+  const pre = update?.pre_checkout_query;
+  if (pre && pre.id && pre.from?.id) {
+    const res = await deps.rpc('pb_check_pre_checkout', {
+      p_payload: String(pre.invoice_payload || ''),
+      p_amount: Number(pre.total_amount) || 0,
+      p_currency: String(pre.currency || ''),
+      p_tg_id: Number(pre.from.id),
+    });
+    if (res?.error) {
+      console.error('pb_check_pre_checkout failed', (res.error as { code?: string })?.code || 'rpc_error');
+      return { status: 500, errCode: 'rpc_error' };
+    }
+    const valid = res?.data === true || (res?.data && typeof res.data === 'object' && res.data.ok === true);
+    const token = await deps.getSecret('bot_token');
+    const preLang = (await storedLocaleLang(deps.getDb?.(), pre.from.id)) ?? botLang(pre.from?.language_code);
+    const answered = await callTelegram(fetchFn, token, 'answerPreCheckoutQuery', {
+      pre_checkout_query_id: pre.id,
+      ok: valid,
+      ...(valid ? {} : { error_message: T[preLang].preErr }),
+    }, 7000);
+    if (!answered) return { status: 500, errCode: 'pre_checkout_failed' };
+    return okResult();
+  }
+
+  const msg = update?.message;
+  if (msg && msg.chat?.type === 'private' && msg.from && msg.successful_payment) {
+    const pay = msg.successful_payment;
+    if (pay.currency === 'XTR' && typeof pay.invoice_payload === 'string' && pay.invoice_payload.startsWith('duel_')) {
+      const res = await deps.rpc('pb_credit_duel_payment', {
+        p_payload: pay.invoice_payload,
+        p_charge_id: String(pay.telegram_payment_charge_id || ''),
+        p_tg_id: Number(msg.from.id),
+      });
+      if (res?.error || res?.data?.ok !== true) {
+        console.error('duel payment credit failed', (res?.error as { code?: string })?.code || 'credit_failed');
+        return { status: 500, errCode: 'rpc_error' };
+      }
+      const r = res.data;
+      const token = await deps.getSecret('bot_token');
+      const payLang = (await storedLocaleLang(deps.getDb?.(), msg.from.id)) ?? botLang(msg.from?.language_code);
+      const t = T[payLang];
+      const text = r.already
+        ? t.payAlready
+        : fill(t.paySuccess, { tickets: r.tickets, balance: r.duelTickets });
+      const sent = await callTelegram(fetchFn, token, 'sendMessage', {
+        chat_id: msg.chat.id,
+        text,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: t.duelBtn, web_app: { url: `${deps.appUrl}#/duel` } }]] },
+      });
+      if (!sent) return { status: 500, errCode: 'send_failed' };
+    }
+    return okResult();
+  }
+
+  if (msg && msg.chat?.type === 'private' && msg.from && msg.text) {
+    const from = msg.from;
+    const db = deps.getDb?.();
+    const token = await deps.getSecret('bot_token');
+    const text = String(msg.text || '').trim();
+
+    if (text.startsWith('/start')) {
+      const t = T[(await storedLocaleLang(db, from.id)) ?? botLang(from.language_code)];
+      let uid: any = null;
+      if (db) {
+        const r = await db.rpc('pb_ensure_profile', {
+          p_tg_id: from.id, p_username: from.username || '', p_first_name: from.first_name || '',
+          p_photo_url: null, p_tz: 'Europe/Moscow',
+        });
+        if (r?.error || !r?.data) {
+          console.error('pb_ensure_profile failed', (r?.error as { code?: string })?.code || 'no_uid');
+          return { status: 500, errCode: 'rpc_error' };
+        }
+        uid = r.data;
+        const { error: bsErr } = await db.from('profiles').update({ bot_started: true }).eq('id', uid);
+        if (bsErr) {
+          console.error('profiles bot_started update failed', (bsErr as { code?: string })?.code || 'db_error');
+          return { status: 500, errCode: 'db_error' };
+        }
+      }
+      const parts = text.split(/\s+/);
+      const payload = (parts[1] || '').trim();
+      let openUrl = deps.appUrl;
+      let greeting = fill(t.welcome, { name: escHtml(from.first_name || t.champion) });
+      if (/^ch_[a-f0-9]{10}$/.test(payload)) {
+        openUrl = `${deps.appUrl}?startapp=${payload}`;
+        if (db) {
+          const { data: ch } = await db.from('challenges').select('creator_id, exercise, creator_reps').eq('code', payload).maybeSingle();
+          let cname = t.friend;
+          if (ch?.creator_id) {
+            const { data: cp } = await db.from('profiles').select('display_name, username').eq('id', ch.creator_id).maybeSingle();
+            cname = cp?.display_name || cp?.username || cname;
+          }
+          greeting = fill(t.challenge, { cname: escHtml(cname), reps: ch?.creator_reps || 0 });
+        }
+      } else if (payload.startsWith('room_')) {
+        const code = payload.slice(5).replace(/[^a-z0-9]/g, '').slice(0, 20);
+        if (code) openUrl = `${deps.appUrl}?startapp=${encodeURIComponent('room_' + code)}`;
+        greeting = t.room;
+      }
+      const sent = await callTelegram(fetchFn, token, 'sendMessage', {
+        chat_id: msg.chat.id, text: greeting, parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[{ text: t.openBtn, web_app: { url: openUrl } }]] },
+      });
+      if (!sent) return { status: 500, errCode: 'send_failed' };
+    } else if (!text.startsWith('/')) {
+      const t = T[(await storedLocaleLang(db, from.id)) ?? botLang(from.language_code)];
+      const sent = await callTelegram(fetchFn, token, 'sendMessage', {
+        chat_id: msg.chat.id,
+        text: t.fallbackMsg,
+        reply_markup: { inline_keyboard: [[{ text: t.playBtn, web_app: { url: deps.appUrl } }]] },
+      });
+      if (!sent) return { status: 500, errCode: 'send_failed' };
+    }
+  }
+
+  return okResult();
+}
+
+async function finishUpdate(deps: WebhookDeps, updateId: number, token: string, ok: boolean, errCode?: string): Promise<boolean> {
+  try {
+    const res = await deps.rpc('pb_finish_bot_update', {
+      p_update_id: updateId,
+      p_token: token,
+      p_ok: ok,
+      p_error: ok ? null : String(errCode || 'error').slice(0, 40),
+    });
+    return !res?.error && res?.data === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function handleWebhook(req: Request, deps: WebhookDeps): Promise<Response> {
   if (req.method !== 'POST') return new Response('method not allowed', { status: 405 });
 
@@ -198,141 +381,43 @@ export async function handleWebhook(req: Request, deps: WebhookDeps): Promise<Re
     }
 
     const update = await req.json();
-    const fetchFn = deps.fetchFn ?? fetch;
-
-    const mcm = update?.my_chat_member;
-    if (mcm) {
-      const status = mcm.new_chat_member?.status;
-      const oldStatus = mcm.old_chat_member?.status;
-      const chatId = mcm.chat?.id;
-      if (chatId !== undefined && chatId !== null) {
-        const db = deps.getDb?.();
-        if (db) {
-          if (status === 'kicked' || status === 'left') {
-            const { error } = await db.from('profiles').update({ bot_started: false }).eq('telegram_id', Number(chatId));
-            if (error) {
-              console.error('my_chat_member update failed', error);
-              return new Response('error', { status: 500 });
-            }
-          } else if (status === 'member' && oldStatus !== 'member' && mcm.chat?.type === 'private') {
-            const { error } = await db.from('profiles').update({ bot_started: true }).eq('telegram_id', Number(chatId));
-            if (error) {
-              console.error('my_chat_member update failed', error);
-              return new Response('error', { status: 500 });
-            }
-          }
-        }
-      }
-      return new Response('ok');
+    const updateId = (update as { update_id?: unknown } | null)?.update_id;
+    if (typeof updateId !== 'number' || !Number.isSafeInteger(updateId) || updateId < 0) {
+      return new Response('error', { status: 500 });
     }
 
-    const pre = update?.pre_checkout_query;
-    if (pre && pre.id && pre.from?.id) {
-      const res = await deps.rpc('pb_check_pre_checkout', {
-        p_payload: String(pre.invoice_payload || ''),
-        p_amount: Number(pre.total_amount) || 0,
-        p_currency: String(pre.currency || ''),
-        p_tg_id: Number(pre.from.id),
-      });
-      if (res?.error) {
-        console.error('pb_check_pre_checkout failed', res.error);
-        return new Response('error', { status: 500 });
-      }
-      const valid = res?.data === true || (res?.data && typeof res.data === 'object' && res.data.ok === true);
-      const token = await deps.getSecret('bot_token');
-      const answered = await callTelegram(fetchFn, token, 'answerPreCheckoutQuery', {
-        pre_checkout_query_id: pre.id,
-        ok: valid,
-        ...(valid ? {} : { error_message: T[botLang(pre.from?.language_code)].preErr }),
-      }, 7000);
-      if (!answered) return new Response('error', { status: 500 });
-      return new Response('ok');
+    let claimRes: { data?: any; error?: any } | null | undefined;
+    try {
+      claimRes = await deps.rpc('pb_claim_bot_update', { p_update_id: updateId, p_lease_sec: 60 });
+    } catch {
+      return new Response('error', { status: 500 });
+    }
+    if (claimRes?.error) return new Response('error', { status: 500 });
+    const claim = claimRes?.data;
+    const outcome = claim && typeof claim === 'object' ? claim.outcome : undefined;
+    if (outcome === 'done') return new Response('ok');
+    if (outcome === 'busy' || outcome === 'invalid') return new Response('error', { status: 500 });
+    if (outcome !== 'process' || typeof claim.token !== 'string' || !claim.token) {
+      return new Response('error', { status: 500 });
     }
 
-    const msg = update?.message;
-    if (msg && msg.chat?.type === 'private' && msg.from && msg.successful_payment) {
-      const pay = msg.successful_payment;
-      if (pay.currency === 'XTR' && typeof pay.invoice_payload === 'string' && pay.invoice_payload.startsWith('duel_')) {
-        const res = await deps.rpc('pb_credit_duel_payment', {
-          p_payload: pay.invoice_payload,
-          p_charge_id: String(pay.telegram_payment_charge_id || ''),
-          p_tg_id: Number(msg.from.id),
-        });
-        if (res?.error || res?.data?.ok !== true) {
-          console.error('duel payment credit failed', (res?.error as { code?: string })?.code || 'rpc_error');
-          return new Response('error', { status: 500 });
-        }
-        const r = res.data;
-        const token = await deps.getSecret('bot_token');
-        const t = T[botLang(msg.from?.language_code)];
-        const text = r.already
-          ? t.payAlready
-          : fill(t.paySuccess, { tickets: r.tickets, balance: r.duelTickets });
-        const sent = await callTelegram(fetchFn, token, 'sendMessage', {
-          chat_id: msg.chat.id,
-          text,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: [[{ text: t.duelBtn, web_app: { url: `${deps.appUrl}#/duel` } }]] },
-        });
-        if (!sent) return new Response('error', { status: 500 });
-      }
-      return new Response('ok');
+    let result: ClaimedUpdateResult;
+    try {
+      result = await handleClaimedUpdate(update, deps);
+    } catch (e) {
+      console.error('pb-bot claimed update error', (e as { name?: string })?.name || 'Error');
+      result = { status: 500, errCode: 'internal_error' };
     }
 
-    if (msg && msg.chat?.type === 'private' && msg.from && msg.text) {
-      const from = msg.from;
-      const lang = botLang(from.language_code);
-      const t = T[lang];
-      const db = deps.getDb?.();
-      const token = await deps.getSecret('bot_token');
-      const text = String(msg.text || '').trim();
-
-      if (text.startsWith('/start')) {
-        let uid: any = null;
-        if (db) {
-          const r = await db.rpc('pb_ensure_profile', {
-            p_tg_id: from.id, p_username: from.username || '', p_first_name: from.first_name || '',
-            p_photo_url: null, p_tz: 'Europe/Moscow',
-          });
-          uid = r?.data;
-          if (uid) await db.from('profiles').update({ bot_started: true }).eq('id', uid);
-        }
-        const parts = text.split(/\s+/);
-        const payload = (parts[1] || '').trim();
-        let openUrl = deps.appUrl;
-        let greeting = fill(t.welcome, { name: escHtml(from.first_name || t.champion) });
-        if (/^ch_[a-f0-9]{10}$/.test(payload)) {
-          openUrl = `${deps.appUrl}?startapp=${payload}`;
-          if (db) {
-            const { data: ch } = await db.from('challenges').select('creator_id, exercise, creator_reps').eq('code', payload).maybeSingle();
-            let cname = t.friend;
-            if (ch?.creator_id) {
-              const { data: cp } = await db.from('profiles').select('display_name, username').eq('id', ch.creator_id).maybeSingle();
-              cname = cp?.display_name || cp?.username || cname;
-            }
-            greeting = fill(t.challenge, { cname: escHtml(cname), reps: ch?.creator_reps || 0 });
-          }
-        } else if (payload.startsWith('room_')) {
-          const code = payload.slice(5).replace(/[^a-z0-9]/g, '').slice(0, 20);
-          if (code) openUrl = `${deps.appUrl}?startapp=${encodeURIComponent('room_' + code)}`;
-          greeting = t.room;
-        }
-        await callTelegram(fetchFn, token, 'sendMessage', {
-          chat_id: msg.chat.id, text: greeting, parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: [[{ text: t.openBtn, web_app: { url: openUrl } }]] },
-        });
-      } else if (!text.startsWith('/')) {
-        await callTelegram(fetchFn, token, 'sendMessage', {
-          chat_id: msg.chat.id,
-          text: t.fallbackMsg,
-          reply_markup: { inline_keyboard: [[{ text: t.playBtn, web_app: { url: deps.appUrl } }]] },
-        });
-      }
+    if (result.status === 200) {
+      const finished = await finishUpdate(deps, updateId, claim.token, true);
+      return finished ? new Response('ok') : new Response('error', { status: 500 });
     }
 
-    return new Response('ok');
+    await finishUpdate(deps, updateId, claim.token, false, result.errCode || 'error');
+    return new Response('error', { status: 500 });
   } catch (e) {
-    console.error('pb-bot webhook error', e);
+    console.error('pb-bot webhook error', (e as { name?: string })?.name || 'Error');
     return new Response('error', { status: 500 });
   }
 }

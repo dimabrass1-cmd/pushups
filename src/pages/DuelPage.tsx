@@ -428,7 +428,7 @@ export function DuelPage({ go }: { go: (to: string) => void }) {
             <div className="card mt12" style={{ padding: 12, border: '1px solid rgba(56,189,248,0.4)', background: 'rgba(56,189,248,0.08)' }}>
               <div className="row between mb12" style={{ alignItems: 'center' }}>
                 <span className="small bold">{tr('duel.roomReady')}:</span>
-                <span className="chip chip-blue">{tr('train.roomCodeChip', { code: invCode })}</span>
+                <span dir="ltr" className="chip chip-blue">{tr('train.roomCodeChip', { code: invCode })}</span>
               </div>
               <div className="row" style={{ gap: 8 }}>
                 <button
@@ -475,6 +475,7 @@ export function DuelPage({ go }: { go: (to: string) => void }) {
             </summary>
             <div className="row mt12" style={{ gap: 8 }}>
               <input
+                dir="ltr"
                 className="input"
                 placeholder={tr('auto.duel.roomCodePlaceholderEx', undefined, 'Код комнаты, например 482910')}
                 value={code}

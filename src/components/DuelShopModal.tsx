@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiCall } from '../lib/api';
 import { useI18n } from '../lib/i18n';
-import { DEFAULT_POLL_MAX_ATTEMPTS, decideBalancePoll, decideInvoicePoll, purchaseStatusTextKey } from '../lib/purchasePolling';
+import { DEFAULT_POLL_MAX_ATTEMPTS, decideBalancePoll, decideKnownInvoicePoll, purchaseStatusTextKey } from '../lib/purchasePolling';
 import { useStore } from '../lib/store';
 import { haptic, openInvoice, openTelegramLink } from '../lib/telegram';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
+import { SAFE_MODAL_MAX_HEIGHT, SAFE_OVERLAY_PADDING_BOTTOM, SAFE_OVERLAY_PADDING_TOP } from './train/ModalShell';
 
 const BOT_LINK = 'https://t.me/pushupbattleapp_bot/pushupbattle?mode=fullscreen';
 
@@ -15,17 +17,21 @@ interface DuelShopModalProps {
   onBalanceChange?: (n: number) => void;
 }
 
-async function fetchInvoicePaid(payload: string | null): Promise<boolean | undefined> {
+export async function fetchInvoicePaid(payload: string | null): Promise<boolean | undefined> {
   if (!payload) return undefined;
   try {
     const r: any = await apiCall('get_duel_invoice_status', { payload }, 10000);
-    return Boolean(r?.ok && r.paid);
+    if (!r?.ok) return undefined;
+    if (r.paid === true) return true;
+    if (r.paid === false) return false;
+    return undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
 export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalProps) {
+  useBodyScrollLock(open);
   const { t: tr } = useI18n();
   const { duelTickets, getDuelTickets } = useStore();
 
@@ -39,7 +45,14 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
   const startBalanceRef = useRef(duelTickets);
   const balanceRef = useRef(duelTickets);
   const invoicePayloadRef = useRef<string | null>(null);
+  const lastInvoicePaidRef = useRef<{ payload: string | null; value: boolean | undefined }>({ payload: null, value: undefined });
+  const onCloseRef = useRef(onClose);
+  const onBalanceChangeRef = useRef(onBalanceChange);
+  const getDuelTicketsRef = useRef(getDuelTickets);
   balanceRef.current = duelTickets;
+  onCloseRef.current = onClose;
+  onBalanceChangeRef.current = onBalanceChange;
+  getDuelTicketsRef.current = getDuelTickets;
 
   const clearTimers = useCallback(() => {
     timersRef.current.forEach((id) => clearTimeout(id));
@@ -50,6 +63,7 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
     if (!open) {
       runIdRef.current++;
       invoicePayloadRef.current = null;
+      lastInvoicePaidRef.current = { payload: null, value: undefined };
       clearTimers();
       setStage('idle');
       setMsg(null);
@@ -64,6 +78,28 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
     runIdRef.current++;
     clearTimers();
   }, [clearTimers]);
+
+  const handleClose = useCallback(() => {
+    runIdRef.current++;
+    invoicePayloadRef.current = null;
+    lastInvoicePaidRef.current = { payload: null, value: undefined };
+    clearTimers();
+    setStage('idle');
+    setMsg(null);
+    setShowBotBtn(false);
+    setShowRefresh(false);
+    void getDuelTicketsRef.current().then((bal) => {
+      if (typeof bal === 'number' && Number.isFinite(bal)) onBalanceChangeRef.current?.(bal);
+    }).catch(() => {});
+    onCloseRef.current();
+  }, [clearTimers]);
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') handleClose(); };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, handleClose]);
 
   const pollAfterPaid = useCallback(async (runId: number) => {
     setStage('checking');
@@ -81,8 +117,10 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
         timersRef.current.add(id);
       });
       if (runIdRef.current !== runId) return;
-      const invoicePaid = await fetchInvoicePaid(invoicePayloadRef.current);
+      const payload = invoicePayloadRef.current;
+      const invoicePaid = await fetchInvoicePaid(payload);
       lastInvoicePaid = invoicePaid ?? lastInvoicePaid;
+      lastInvoicePaidRef.current = { payload, value: lastInvoicePaid };
       const bal = await getDuelTickets();
       if (runIdRef.current !== runId) return;
       const base = {
@@ -91,14 +129,14 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
         attempt,
         maxAttempts: DEFAULT_POLL_MAX_ATTEMPTS,
       };
-      const decision = invoicePaid === undefined
-        ? decideBalancePoll(base)
-        : decideInvoicePoll({ ...base, invoicePaid });
+      const decision = payload
+        ? decideKnownInvoicePoll({ ...base, invoicePaid, lastInvoicePaid })
+        : decideBalancePoll(base);
       if (decision.action === 'success') {
         haptic('success');
         setStage('idle');
         setMsg({ tone: 'success', text: tr('tickets.buySuccess') });
-        onBalanceChange?.(decision.balance);
+        onBalanceChangeRef.current?.(decision.balance);
         return;
       }
       if (decision.action === 'pending') break;
@@ -109,7 +147,7 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
     setStage('idle');
     setMsg({ tone: 'info', text: tr(purchaseStatusTextKey('pending', lastInvoicePaid)) });
     setShowRefresh(true);
-  }, [getDuelTickets, onBalanceChange, tr]);
+  }, [getDuelTickets, tr]);
 
   const buy = useCallback(async (pack: 5 | 15) => {
     if (stage !== 'idle') return;
@@ -121,6 +159,7 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
     setShowRefresh(false);
     startBalanceRef.current = balanceRef.current;
     invoicePayloadRef.current = null;
+    lastInvoicePaidRef.current = { payload: null, value: undefined };
 
     let r: any;
     try {
@@ -137,6 +176,7 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
     }
 
     invoicePayloadRef.current = typeof r.payload === 'string' && r.payload ? r.payload : null;
+    lastInvoicePaidRef.current = { payload: invoicePayloadRef.current, value: undefined };
     const status = await openInvoice(String(r.invoiceLink));
     if (runIdRef.current !== runId) return;
 
@@ -165,7 +205,13 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
     const runId = runIdRef.current;
     setStage('checking');
     setMsg({ tone: 'info', text: tr('tickets.checkingPayment') });
-    const invoicePaid = await fetchInvoicePaid(invoicePayloadRef.current);
+    const payload = invoicePayloadRef.current;
+    const prevLast = lastInvoicePaidRef.current.payload === payload
+      ? lastInvoicePaidRef.current.value
+      : undefined;
+    const invoicePaid = await fetchInvoicePaid(payload);
+    const lastInvoicePaid = invoicePaid ?? prevLast;
+    lastInvoicePaidRef.current = { payload, value: lastInvoicePaid };
     const bal = await getDuelTickets();
     if (runIdRef.current !== runId) return;
     setStage('idle');
@@ -175,19 +221,19 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
       attempt: DEFAULT_POLL_MAX_ATTEMPTS,
       maxAttempts: DEFAULT_POLL_MAX_ATTEMPTS,
     };
-    const decision = invoicePaid === undefined
-      ? decideBalancePoll(base)
-      : decideInvoicePoll({ ...base, invoicePaid });
+    const decision = payload
+      ? decideKnownInvoicePoll({ ...base, invoicePaid, lastInvoicePaid })
+      : decideBalancePoll(base);
     if (decision.action === 'success') {
       haptic('success');
       setMsg({ tone: 'success', text: tr('tickets.buySuccess') });
       setShowRefresh(false);
-      onBalanceChange?.(decision.balance);
+      onBalanceChangeRef.current?.(decision.balance);
     } else {
-      setMsg({ tone: 'info', text: tr(purchaseStatusTextKey('pending', invoicePaid)) });
+      setMsg({ tone: 'info', text: tr(purchaseStatusTextKey('pending', payload ? lastInvoicePaid : invoicePaid)) });
       setShowRefresh(true);
     }
-  }, [getDuelTickets, onBalanceChange, stage, tr]);
+  }, [getDuelTickets, stage, tr]);
 
   if (!open) return null;
 
@@ -197,15 +243,19 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
     <div
       style={{
         position: 'fixed', inset: 0, zIndex: 80, background: 'rgba(8,11,20,.88)',
-        display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16,
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        paddingLeft: 16, paddingRight: 16,
+        paddingTop: SAFE_OVERLAY_PADDING_TOP,
+        paddingBottom: SAFE_OVERLAY_PADDING_BOTTOM,
+        boxSizing: 'border-box', overflowY: 'auto',
       }}
-      onClick={(e) => { if (e.target === e.currentTarget && stage === 'idle') onClose(); }}
+      onClick={(e) => { if (e.target === e.currentTarget) handleClose(); }}
     >
-      <div className="card" style={{ position: 'relative', width: '100%', maxWidth: 440, maxHeight: '90dvh', overflowY: 'auto', borderRadius: 22, padding: 20 }}>
+      <div className="card" style={{ position: 'relative', width: '100%', maxWidth: 440, maxHeight: SAFE_MODAL_MAX_HEIGHT, overflowY: 'auto', borderRadius: 22, padding: 20 }}>
         <button
           type="button"
           aria-label={tr('common.close')}
-          onClick={onClose}
+          onClick={handleClose}
           style={{
             position: 'absolute', top: 10, right: 10, width: 34, height: 34, borderRadius: 99,
             border: 'none', background: 'rgba(255,255,255,.08)', color: '#cbd5e1', fontSize: 20,
@@ -313,7 +363,7 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
         <button
           type="button"
           className="btn btn-dark btn-block mt12"
-          onClick={onClose}
+          onClick={handleClose}
         >
           {msg?.tone === 'success' ? tr('duel.playNow') : tr('common.close')}
         </button>

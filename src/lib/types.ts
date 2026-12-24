@@ -119,7 +119,7 @@ export interface WorkoutResult {
   workout?: WorkoutRec;
   streakDelta?: number;
   streakToday?: boolean;
-  challengeEvent?: { type: string; creatorId: string; oppReps: number; creatorReps: number; exercise: string; code: string } | null;
+  challengeEvent?: { type: string; creatorId: string; oppReps: number; creatorReps: number; exercise: string; code: string; coins?: number; xp?: number } | null;
   error?: string;
 }
 

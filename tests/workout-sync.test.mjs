@@ -201,3 +201,40 @@ test('saveWorkoutWithFallback enqueues transient failures, null responses, and t
     }
   }
 });
+
+test('saveWorkoutWithFallback returns failed (not queued) when localStorage write throws or is unavailable', async () => {
+  const quotaStorage = new FakeStorage();
+  quotaStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+  Object.defineProperty(globalThis, 'localStorage', { value: quotaStorage, configurable: true });
+  try {
+    const out = await saveWorkoutWithFallback(args(), async () => null);
+    assert.deepEqual(out, { status: 'failed' });
+    assert.equal(quotaStorage.map.size, 0);
+  } finally {
+    restoreStorage();
+  }
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    get() { throw new Error('SecurityError: storage disabled'); },
+    configurable: true,
+  });
+  try {
+    const out = await saveWorkoutWithFallback(args(), async () => ({ ok: false, error: 'network' }));
+    assert.deepEqual(out, { status: 'failed' });
+  } finally {
+    restoreStorage();
+  }
+});
+
+test('saveWorkoutWithFallback returns failed when setItem silently drops the write', async () => {
+  const droppingStorage = new FakeStorage();
+  droppingStorage.setItem = () => {};
+  Object.defineProperty(globalThis, 'localStorage', { value: droppingStorage, configurable: true });
+  try {
+    const out = await saveWorkoutWithFallback(args(), async () => null);
+    assert.deepEqual(out, { status: 'failed' });
+    assert.deepEqual(getPendingWorkouts(), []);
+  } finally {
+    restoreStorage();
+  }
+});

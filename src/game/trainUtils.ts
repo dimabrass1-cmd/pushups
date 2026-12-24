@@ -26,6 +26,8 @@ export interface SetSummary {
   qualityPct: number;
   durationSec: number;
   offline?: boolean;
+  rejected?: boolean;
+  saveFailed?: boolean;
 }
 
 export interface DuelResultState {

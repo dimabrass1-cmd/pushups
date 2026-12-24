@@ -30,7 +30,7 @@ for (const f of fs.readdirSync(root)) {
 }
 
 const legacyEntry = `<!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />

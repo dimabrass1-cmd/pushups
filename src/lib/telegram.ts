@@ -55,8 +55,6 @@ export function initTelegram() {
     tg.expand();
     tg.setHeaderColor?.('#141826');
     tg.setBackgroundColor?.('#141826');
-    tg.disableVerticalSwiping?.();
-
     syncTelegramInsets();
     [200, 800, 2000].forEach((ms) => setTimeout(syncTelegramInsets, ms));
     tg.onEvent?.('safeAreaChanged', syncTelegramInsets);
@@ -240,6 +238,51 @@ export async function copyText(text: string): Promise<boolean> {
       return ok;
     } catch { return false; }
   }
+}
+
+export function setTelegramBackButtonVisible(visible: boolean): void {
+  try {
+    const bb = getTg()?.BackButton;
+    if (!bb) return;
+    if (visible) bb.show?.();
+    else bb.hide?.();
+  } catch {}
+}
+
+export function onTelegramBackButton(cb: () => void): () => void {
+  try {
+    const bb = getTg()?.BackButton;
+    if (!bb || typeof bb.onClick !== 'function') return () => {};
+    bb.onClick(cb);
+    return () => { try { bb.offClick?.(cb); } catch {} };
+  } catch { return () => {}; }
+}
+
+export function setTelegramClosingConfirmation(enabled: boolean): void {
+  try {
+    const tg = getTg();
+    if (!tg) return;
+    if (enabled) tg.enableClosingConfirmation?.();
+    else tg.disableClosingConfirmation?.();
+  } catch {}
+}
+
+export function setVerticalSwipesDisabled(disabled: boolean): void {
+  const tg = getTg();
+  if (!tg) return;
+  try {
+    if (disabled) tg.disableVerticalSwipes?.();
+    else tg.enableVerticalSwipes?.();
+  } catch {}
+}
+
+export function onTelegramEvent(event: string, cb: () => void): () => void {
+  try {
+    const tg = getTg();
+    if (!tg || typeof tg.onEvent !== 'function') return () => {};
+    tg.onEvent(event, cb);
+    return () => { try { tg.offEvent?.(event, cb); } catch {} };
+  } catch { return () => {}; }
 }
 
 export function shareUrl(url: string, text: string) {

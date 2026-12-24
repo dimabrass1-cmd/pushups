@@ -91,6 +91,20 @@ function deferred() {
   return { promise, resolve };
 }
 
+function assertFlushResult(actual, expected) {
+  const { sentKeys, rejectedKeys, ...rest } = actual;
+  assert.deepEqual(rest, {
+    sent: 0,
+    remaining: 0,
+    dropped: 0,
+    quarantined: 0,
+    skippedOffline: false,
+    ...expected,
+  });
+  assert.equal(sentKeys.length, actual.sent, "sentKeys tracks delivered items");
+  assert.equal(rejectedKeys.length, actual.quarantined, "rejectedKeys tracks quarantined items");
+}
+
 test.after(() => restoreGlobals());
 
 test('clientWorkoutIdFromKey passes UUID keys through and derives stable RFC-4122 v4 UUIDs for legacy keys', () => {
@@ -120,7 +134,7 @@ test('flush sender receives normalized fields and clientId matching exact key ma
       return { ok: true };
     });
 
-    assert.deepEqual(res, { sent: 2, remaining: 0, dropped: 0, quarantined: 0 });
+    assertFlushResult(res, { sent: 2, remaining: 0, dropped: 0, quarantined: 0 });
     assert.equal(calls.length, 2);
     const pushCall = calls.find((c) => c.args.exercise === 'push');
     const squatCall = calls.find((c) => c.args.exercise === 'squat');
@@ -148,7 +162,7 @@ test('retry after "server committed but client threw" resends the SAME clientId 
       committedClientIds.push(args.clientId);
       throw new Error('socket closed after server commit');
     });
-    assert.deepEqual(first, { sent: 0, remaining: 1, dropped: 0, quarantined: 0 });
+    assertFlushResult(first, { sent: 0, remaining: 1, dropped: 0, quarantined: 0 });
 
     const second = await flushPendingWorkouts(async (args) => {
       attemptIds.push(args.clientId);
@@ -156,7 +170,7 @@ test('retry after "server committed but client threw" resends the SAME clientId 
       return { ok: true };
     });
 
-    assert.deepEqual(second, { sent: 1, remaining: 0, dropped: 0, quarantined: 0 });
+    assertFlushResult(second, { sent: 1, remaining: 0, dropped: 0, quarantined: 0 });
     assert.deepEqual(attemptIds, [attemptIds[0], attemptIds[0]]);
     assert.equal(attemptIds[0], clientWorkoutIdFromKey('non-uuid-retry-key'));
     assert.equal(new Set(committedClientIds).size, 1);
@@ -191,12 +205,12 @@ test('cross-tab localStorage lease blocks concurrent flush from a second module 
       return { ok: true };
     });
 
-    assert.deepEqual(resB, { sent: 0, remaining: 2, dropped: 0, quarantined: 0 });
+    assertFlushResult(resB, { sent: 0, remaining: 2, dropped: 0, quarantined: 0 });
     assert.equal(tabBSends, 0);
 
     gate.resolve();
     const resA = await pA;
-    assert.deepEqual(resA, { sent: 2, remaining: 0, dropped: 0, quarantined: 0 });
+    assertFlushResult(resA, { sent: 2, remaining: 0, dropped: 0, quarantined: 0 });
     assert.equal(tabASends, 2);
     assert.equal(storage.getItem(LOCK_KEY), null);
 
@@ -204,11 +218,11 @@ test('cross-tab localStorage lease blocks concurrent flush from a second module 
     const throwRes = await tabA.flushPendingWorkouts(async () => {
       throw new Error('network down');
     });
-    assert.deepEqual(throwRes, { sent: 0, remaining: 1, dropped: 0, quarantined: 0 });
+    assertFlushResult(throwRes, { sent: 0, remaining: 1, dropped: 0, quarantined: 0 });
     assert.equal(storage.getItem(LOCK_KEY), null, 'lease released in finally after sender throw');
 
     const retryRes = await tabB.flushPendingWorkouts(async () => ({ ok: true }));
-    assert.deepEqual(retryRes, { sent: 1, remaining: 0, dropped: 0, quarantined: 0 });
+    assertFlushResult(retryRes, { sent: 1, remaining: 0, dropped: 0, quarantined: 0 });
   } finally {
     restoreGlobals();
   }
@@ -221,12 +235,12 @@ test('an unexpired lease held by another tab is respected, while an expired leas
     storage.setItem(LOCK_KEY, JSON.stringify({ token: 'other-tab', expiresAt: Date.now() + 20_000 }));
     let calls = 0;
     const blocked = await flushPendingWorkouts(async () => { calls += 1; return { ok: true }; });
-    assert.deepEqual(blocked, { sent: 0, remaining: 1, dropped: 0, quarantined: 0 });
+    assertFlushResult(blocked, { sent: 0, remaining: 1, dropped: 0, quarantined: 0 });
     assert.equal(calls, 0);
 
     storage.setItem(LOCK_KEY, JSON.stringify({ token: 'dead-tab', expiresAt: Date.now() - 1 }));
     const takenOver = await flushPendingWorkouts(async () => { calls += 1; return { ok: true }; });
-    assert.deepEqual(takenOver, { sent: 1, remaining: 0, dropped: 0, quarantined: 0 });
+    assertFlushResult(takenOver, { sent: 1, remaining: 0, dropped: 0, quarantined: 0 });
     assert.equal(calls, 1);
     assert.equal(storage.getItem(LOCK_KEY), null);
   } finally {
@@ -335,7 +349,7 @@ test('permanently rejected items are quarantined with reason and never block lat
       return { ok: true };
     });
 
-    assert.deepEqual(res, { sent: 2, remaining: 0, dropped: 3, quarantined: 3 });
+    assertFlushResult(res, { sent: 2, remaining: 0, dropped: 3, quarantined: 3 });
     assert.equal(seen.length, 5, 'all items attempted, flush continued past poison');
     assert.equal(getPendingWorkouts().length, 0);
     assert.equal(getRejectedWorkouts().length, 3);
@@ -363,7 +377,7 @@ test('permanent rejection on item #1 quarantines it and still sends item #2 in t
       if (args.clientId === clientWorkoutIdFromKey('01-bad')) return { ok: false, error: 'bad reps' };
       return { ok: true };
     });
-    assert.deepEqual(res, { sent: 1, remaining: 0, dropped: 1, quarantined: 1 });
+    assertFlushResult(res, { sent: 1, remaining: 0, dropped: 1, quarantined: 1 });
     assert.deepEqual(getPendingWorkouts(), []);
     const rej = getRejectedWorkouts();
     assert.equal(rej.length, 1);
@@ -389,7 +403,7 @@ test('transient server_error on item #1 records attempts and continues to send i
       return { ok: true };
     });
 
-    assert.deepEqual(first, { sent: 1, remaining: 1, dropped: 0, quarantined: 0 });
+    assertFlushResult(first, { sent: 1, remaining: 1, dropped: 0, quarantined: 0 });
     assert.deepEqual(firstIds, [
       clientWorkoutIdFromKey('01-transient'),
       clientWorkoutIdFromKey('02-after-transient'),
@@ -406,7 +420,7 @@ test('transient server_error on item #1 records attempts and continues to send i
       secondIds.push(args.clientId);
       return { ok: true };
     });
-    assert.deepEqual(second, { sent: 1, remaining: 0, dropped: 0, quarantined: 0 });
+    assertFlushResult(second, { sent: 1, remaining: 0, dropped: 0, quarantined: 0 });
     assert.equal(secondIds[0], firstIds[0], 'retry uses identical deterministic clientId');
     assert.equal(getRejectedWorkouts().length, 0);
   } finally {
@@ -431,7 +445,7 @@ test('network failures on item #1 continue to item #2 until 3 consecutive transp
           if (args.clientId === clientWorkoutIdFromKey('01-first')) return sc.makeFail();
           return { ok: true };
         });
-        assert.deepEqual(res, { sent: 1, remaining: 1, dropped: 0, quarantined: 0 });
+        assertFlushResult(res, { sent: 1, remaining: 1, dropped: 0, quarantined: 0 });
         assert.equal(calls, 2);
         assert.equal(getPendingWorkouts()[0].attempts, 1);
         assert.equal(getPendingWorkouts()[0].key, '01-first');
@@ -449,7 +463,7 @@ test('network failures on item #1 continue to item #2 until 3 consecutive transp
           calls += 1;
           return sc.makeFail();
         });
-        assert.deepEqual(res, { sent: 0, remaining: 5, dropped: 0, quarantined: 0 });
+        assertFlushResult(res, { sent: 0, remaining: 5, dropped: 0, quarantined: 0 });
         assert.equal(calls, 3, 'stopped after exactly 3 consecutive network failures');
         const pending = getPendingWorkouts();
         assert.equal(pending.length, 5);
@@ -475,7 +489,7 @@ test('network failures on item #1 continue to item #2 until 3 consecutive transp
       ];
       let idx = 0;
       const res = await flushPendingWorkouts(async () => plan[idx++]);
-      assert.deepEqual(res, { sent: 1, remaining: 5, dropped: 0, quarantined: 0 });
+      assertFlushResult(res, { sent: 1, remaining: 5, dropped: 0, quarantined: 0 });
       assert.equal(idx, 6, 'loop was not cut early by non-consecutive network errors');
     } finally {
       restoreGlobals();
@@ -495,7 +509,7 @@ test('rate_limited or HTTP 429 stops loop immediately without removing any items
           called.push(args.key || args.clientId);
           return failRes;
         });
-        assert.deepEqual(res, { sent: 0, remaining: 2, dropped: 0, quarantined: 0 });
+        assertFlushResult(res, { sent: 0, remaining: 2, dropped: 0, quarantined: 0 });
         assert.equal(called.length, 1, 'item #2 not attempted after rate limit');
         assert.equal(getPendingWorkouts().length, 2);
         assert.equal(getRejectedWorkouts().length, 0);
@@ -523,7 +537,7 @@ test('global auth/profile errors stop loop immediately and keep all items pendin
           calls += 1;
           return failRes;
         });
-        assert.deepEqual(res, { sent: 0, remaining: 2, dropped: 0, quarantined: 0 });
+        assertFlushResult(res, { sent: 0, remaining: 2, dropped: 0, quarantined: 0 });
         assert.equal(calls, 1, 'loop aborted before item #2');
         assert.equal(getPendingWorkouts().length, 2);
         assert.equal(getRejectedWorkouts().length, 0);
@@ -718,7 +732,7 @@ test('flush skips items removed by another tab mid-run and preserves items enque
       return { ok: true };
     });
 
-    assert.deepEqual(res, { sent: 1, remaining: 1, dropped: 0, quarantined: 0 });
+    assertFlushResult(res, { sent: 1, remaining: 1, dropped: 0, quarantined: 0 });
     assert.equal(sent.length, 1);
     assert.deepEqual(getPendingWorkouts().map((p) => p.key), ['03-concurrently-added']);
   } finally {
@@ -732,12 +746,12 @@ test('flushPendingWorkouts never rejects and respects navigator.onLine === false
     enqueuePendingWorkout(sample('offline-item'));
     let calls = 0;
     const res = await flushPendingWorkouts(async () => { calls += 1; return { ok: true }; });
-    assert.deepEqual(res, { sent: 0, remaining: 1, dropped: 0, quarantined: 0 });
+    assertFlushResult(res, { sent: 0, remaining: 1, dropped: 0, quarantined: 0, skippedOffline: true });
     assert.equal(calls, 0);
 
     globalThis.navigator.onLine = true;
     const rejectRes = await flushPendingWorkouts(async () => { throw 'string failure'; });
-    assert.deepEqual(rejectRes, { sent: 0, remaining: 1, dropped: 0, quarantined: 0 });
+    assertFlushResult(rejectRes, { sent: 0, remaining: 1, dropped: 0, quarantined: 0 });
   } finally {
     restoreGlobals();
   }

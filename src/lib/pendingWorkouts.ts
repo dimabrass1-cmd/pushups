@@ -35,6 +35,9 @@ export interface FlushWorkoutsResult {
   remaining: number;
   dropped: number;
   quarantined: number;
+  sentKeys: string[];
+  rejectedKeys: string[];
+  skippedOffline: boolean;
 }
 
 const LEGACY_STORAGE_KEY = 'pb_pending_workouts_v1';
@@ -206,14 +209,15 @@ export function getPendingWorkouts(): PendingWorkout[] {
   }
 }
 
-export function enqueuePendingWorkout(item: Omit<PendingWorkout, 'savedAt'>): void {
+export function enqueuePendingWorkout(item: Omit<PendingWorkout, 'savedAt'>): boolean {
   try {
-    if (!item || typeof item.key !== 'string' || item.key.length === 0) return;
+    if (!item || typeof item.key !== 'string' || item.key.length === 0) return false;
     const storage = getStorage();
-    if (!storage) return;
+    if (!storage) return false;
     migrateLegacy(storage);
     const now = Date.now();
-    const existing = storage.getItem(itemStorageKey(item.key));
+    const sk = itemStorageKey(item.key);
+    const existing = storage.getItem(sk);
     let savedAt = now;
     if (existing !== null) {
       try {
@@ -222,10 +226,14 @@ export function enqueuePendingWorkout(item: Omit<PendingWorkout, 'savedAt'>): vo
       } catch { /* replace malformed existing entry */ }
     }
     const nextItem = normalizeItem({ ...item, savedAt }, now);
-    if (!nextItem) return;
-    storage.setItem(itemStorageKey(nextItem.key), JSON.stringify(nextItem));
+    if (!nextItem) return false;
+    storage.setItem(sk, JSON.stringify(nextItem));
+    if (storage.getItem(sk) === null) return false;
     notify();
-  } catch { /* ignore */ }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function removePendingWorkout(key: string): void {
@@ -382,20 +390,25 @@ export function flushPendingWorkouts(
 ): Promise<FlushWorkoutsResult> {
   if (inFlight) return inFlight;
 
-  const emptyResult = (): FlushWorkoutsResult => ({
+  const emptyResult = (skippedOffline = false): FlushWorkoutsResult => ({
     sent: 0,
     remaining: getPendingWorkouts().length,
     dropped: 0,
     quarantined: 0,
+    sentKeys: [],
+    rejectedKeys: [],
+    skippedOffline,
   });
 
   const runItems = async (beforeItem?: () => boolean): Promise<FlushWorkoutsResult> => {
     let sent = 0;
     let quarantined = 0;
     let consecutiveNetworkErrors = 0;
+    const sentKeys: string[] = [];
+    const rejectedKeys: string[] = [];
     const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
     try {
-      if (isOffline()) return emptyResult();
+      if (isOffline()) return emptyResult(true);
       const queue = getPendingWorkouts()
         .slice()
         .sort((a, b) => a.savedAt - b.savedAt || a.key.localeCompare(b.key));
@@ -432,12 +445,14 @@ export function flushPendingWorkouts(
         if (!threw && res && res.ok) {
           removePendingWorkout(item.key);
           sent += 1;
+          sentKeys.push(item.key);
           consecutiveNetworkErrors = 0;
           continue;
         }
         if (!threw && isPermanentWorkoutRejection(res)) {
           recordRejectedWorkout(item, errCode || 'rejected');
           quarantined += 1;
+          rejectedKeys.push(item.key);
           consecutiveNetworkErrors = 0;
           continue;
         }
@@ -465,7 +480,15 @@ export function flushPendingWorkouts(
         if (isTransportFailure && consecutiveNetworkErrors >= 3) break;
       }
     } catch { /* never reject */ }
-    return { sent, remaining: getPendingWorkouts().length, dropped: quarantined, quarantined };
+    return {
+      sent,
+      remaining: getPendingWorkouts().length,
+      dropped: quarantined,
+      quarantined,
+      sentKeys,
+      rejectedKeys,
+      skippedOffline: false,
+    };
   };
 
   const run = async (): Promise<FlushWorkoutsResult> => {

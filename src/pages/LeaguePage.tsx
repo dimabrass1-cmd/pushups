@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Mascot } from '../game/mascot';
 import { LEAGUE_TIERS } from '../game/config.mjs';
 import { useStore } from '../lib/store';
@@ -27,8 +27,9 @@ function formatRemaining(iso: string, now: number, tr: TranslateFn): string {
 
 export function LeaguePage({ go }: { go: (to: string) => void }) {
   const { t: tr } = useI18n();
-  const { profile, getLeague } = useStore();
+  const { profile, getLeague, pushToast } = useStore();
   const [data, setData] = useState<LeagueData | null>(null);
+  const dataRef = useRef<LeagueData | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -36,14 +37,22 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
   const loadLeague = useCallback(async (withSpinner: boolean, force = false) => {
     if (withSpinner) setLoading(true);
     else setRefreshing(true);
+    let r: LeagueData | null = null;
     try {
-      const r = await getLeague(force ? { force: true } : undefined);
-      setData(r);
+      r = await getLeague(force ? { force: true } : undefined);
+    } catch {
+      r = null;
     } finally {
       if (withSpinner) setLoading(false);
       else setRefreshing(false);
     }
-  }, [getLeague]);
+    if (r) {
+      dataRef.current = r;
+      setData(r);
+    } else if (dataRef.current) {
+      pushToast(tr('common.networkError'), 'warn');
+    }
+  }, [getLeague, pushToast, tr]);
 
   useEffect(() => {
     loadLeague(true);

@@ -1,5 +1,6 @@
 import { admin, APP_URL, getSecret, localDateStr, localHour, sendTg, validTz } from '../_shared/common.ts';
 import { runKeysetPageCursorLoop } from './dailyPush.ts';
+import { fetchAllPages } from './pagination.ts';
 import {
   habitMessages,
   playDuelButton,
@@ -16,39 +17,56 @@ Deno.serve(async (req: Request) => {
   const db = admin();
   let pushesSent = 0;
 
+  const localYesterdayOf = (today: string) => new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
+
   // 1. Weekly league settlement + result notifications (respect local daytime)
   const { data: settledCount } = await db.rpc('pb_settle_leagues');
-  const { data: pendingRes } = await db.from('league_results').select('*').eq('notified', false).limit(200);
-  if (pendingRes && pendingRes.length) {
-    const uids = Array.from(new Set(pendingRes.map((r) => r.user_id)));
-    const { data: ps } = await db.from('profiles').select('id, telegram_id, timezone, push_enabled, bot_started, locale').in('id', uids);
-    const pmap: Record<string, Record<string, unknown>> = {};
-    for (const p of ps || []) pmap[p.id] = p;
-    for (const r of pendingRes) {
-      const p = pmap[r.user_id];
-      if (!p || !p.telegram_id || p.push_enabled === false || p.bot_started === false) {
-        await db.from('league_results').update({ notified: true }).eq('user_id', r.user_id).eq('week_start', r.week_start);
-        continue;
+  try {
+    const pendingRes = await fetchAllPages<Record<string, any>>(
+      (from, to) => db.from('league_results')
+        .select('*')
+        .eq('notified', false)
+        .order('user_id', { ascending: true })
+        .order('week_start', { ascending: true })
+        .range(from, to),
+      { pageSize: 200, maxPages: 10 },
+    );
+    if (pendingRes.length) {
+      const uids = Array.from(new Set(pendingRes.map((r) => r.user_id)));
+      const pmap: Record<string, Record<string, unknown>> = {};
+      for (let i = 0; i < uids.length; i += 200) {
+        const { data: ps, error: pErr } = await db.from('profiles').select('id, telegram_id, timezone, push_enabled, bot_started, locale').in('id', uids.slice(i, i + 200));
+        if (pErr) throw pErr;
+        for (const p of ps || []) pmap[p.id] = p;
       }
-      const tz = validTz(p.timezone);
-      const hr = localHour(tz);
-      if (hr < 10 || hr >= 20) continue;
-      const msg = weeklyLeagueNotification(p.locale, {
-        rank: r.rank,
-        cohortSize: r.cohort_size,
-        coins: r.coins_awarded,
-        tierBefore: Number(r.tier_before) || 0,
-        tierAfter: Number(r.tier_after) || 0,
-      });
-      const res = await sendTg(Number(p.telegram_id), msg.text, [[{ text: msg.button, web_app: { url: `${APP_URL}#/league` } }]]);
-      if (res.ok) {
-        pushesSent++;
-        await db.from('league_results').update({ notified: true }).eq('user_id', r.user_id).eq('week_start', r.week_start);
-      } else if (res.blocked) {
-        await db.from('profiles').update({ bot_started: false }).eq('id', r.user_id);
-        await db.from('league_results').update({ notified: true }).eq('user_id', r.user_id).eq('week_start', r.week_start);
+      for (const r of pendingRes) {
+        const p = pmap[r.user_id];
+        if (!p || !p.telegram_id || p.push_enabled === false || p.bot_started === false) {
+          await db.from('league_results').update({ notified: true }).eq('user_id', r.user_id).eq('week_start', r.week_start);
+          continue;
+        }
+        const tz = validTz(p.timezone);
+        const hr = localHour(tz);
+        if (hr < 10 || hr >= 20) continue;
+        const msg = weeklyLeagueNotification(p.locale, {
+          rank: r.rank,
+          cohortSize: r.cohort_size,
+          coins: r.coins_awarded,
+          tierBefore: Number(r.tier_before) || 0,
+          tierAfter: Number(r.tier_after) || 0,
+        });
+        const res = await sendTg(Number(p.telegram_id), msg.text, [[{ text: msg.button, web_app: { url: `${APP_URL}#/league` } }]]);
+        if (res.ok) {
+          pushesSent++;
+          await db.from('league_results').update({ notified: true }).eq('user_id', r.user_id).eq('week_start', r.week_start);
+        } else if (res.blocked) {
+          await db.from('profiles').update({ bot_started: false }).eq('id', r.user_id);
+          await db.from('league_results').update({ notified: true }).eq('user_id', r.user_id).eq('week_start', r.week_start);
+        }
       }
     }
+  } catch (e) {
+    console.error('league push failed', e instanceof Error ? e.message : 'league_push_error');
   }
 
   try {
@@ -91,7 +109,7 @@ Deno.serve(async (req: Request) => {
     if (toSend.length === 0) return { pushesSent: 0 };
 
     const uids = toSend.map((x) => String(x.u.id));
-    const dates = Array.from(new Set(toSend.map((x) => x.today)));
+    const dates = Array.from(new Set(toSend.flatMap((x) => (x.kind === 'risk' ? [x.today, localYesterdayOf(x.today)] : [x.today]))));
     const { data: sd, error: sdErr } = await db.from('streak_days').select('user_id, day').in('user_id', uids).in('day', dates);
     if (sdErr) throw new Error('streak_days_query_failed');
     const trainedSet = new Set((sd || []).map((w) => `${w.user_id}_${w.day}`));
@@ -103,6 +121,7 @@ Deno.serve(async (req: Request) => {
         const { u, kind, today } = item;
         const key = `${u.id}_${today}`;
         const trained = trainedSet.has(key);
+        if (kind === 'risk' && !trained && !trainedSet.has(`${u.id}_${localYesterdayOf(today)}`)) return;
         if (trained) {
           // Streak already secured today (duel or recovery/freeze): mark day handled so evening risk won't nag either
           const upd: Record<string, unknown> = {};
