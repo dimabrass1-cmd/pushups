@@ -1,20 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sanitizePeerAvatarUrl } from '../src/lib/avatarUrl.ts';
+import { sanitizePeerAvatarUrl, EXPECTED_SUPABASE_HOST } from '../src/lib/avatarUrl.ts';
+import { SUPABASE_URL } from '../src/lib/env.ts';
 
-test('sanitizePeerAvatarUrl allows Telegram and Supabase public storage HTTPS avatars', () => {
+test('EXPECTED_SUPABASE_HOST matches SUPABASE_URL hostname', () => {
+  assert.equal(EXPECTED_SUPABASE_HOST, new URL(SUPABASE_URL).hostname);
+});
+
+test('sanitizePeerAvatarUrl allows Telegram and our Supabase public storage HTTPS avatars', () => {
   const tg = 'https://t.me/i/userpic/320/abc.jpg';
   assert.equal(sanitizePeerAvatarUrl(tg), tg);
 
   const cdn = 'https://cdn4.t.me/i/userpic/320/abc.jpg';
   assert.equal(sanitizePeerAvatarUrl(cdn), cdn);
 
-  const sb = 'https://xyzcompany.supabase.co/storage/v1/object/public/avatars/user1/avatar.jpg';
+  const sb = 'https://jgvzqstclivxjbwjuftp.supabase.co/storage/v1/object/public/avatars/user1/avatar.jpg';
   assert.equal(sanitizePeerAvatarUrl(sb), sb);
 });
 
 test('sanitizePeerAvatarUrl rejects untrusted hosts, non-https, spoofed suffixes and bad types', () => {
   const rejected = [
+    'https://xyzcompany.supabase.co/storage/v1/object/public/avatars/user1/avatar.jpg',
+    'https://evil.supabase.co/storage/v1/object/public/x.png',
+    'https://jgvzqstclivxjbwjuftp.supabase.co.evil.example/storage/v1/object/public/x.png',
+    'https://t.me@evil.example/a.jpg',
+    'https://jgvzqstclivxjbwjuftp.supabase.co@evil.example/a.jpg',
+    'https://user:pass@jgvzqstclivxjbwjuftp.supabase.co/storage/v1/object/public/avatars/a.jpg',
+    'https://jgvzqstclivxjbwjuftp.supabase.co/storage/v1/object/private/avatars/user1/a.jpg',
+    'http://jgvzqstclivxjbwjuftp.supabase.co/storage/v1/object/public/avatars/a.jpg',
     'https://evil.example/track.png',
     'https://t.me.evil.example/a.jpg',
     'http://t.me/i/userpic/x.jpg',

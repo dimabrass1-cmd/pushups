@@ -1,5 +1,5 @@
 import { admin, APP_URL, getSecret, localDateStr, localHour, sendTg, validTz } from '../_shared/common.ts';
-import { fetchAllPages } from './pagination.ts';
+import { fetchKeysetPages } from './pagination.ts';
 import {
   habitMessages,
   playDuelButton,
@@ -52,18 +52,48 @@ Deno.serve(async (req: Request) => {
   }
 
   // 2. Daily habit & streak-risk pushes
+  const saveCursor = async (value: string) => {
+    const { error } = await db.from('cron_state').upsert(
+      { key: 'daily_push_cursor', value, updated_at: new Date().toISOString() },
+      { onConflict: 'key' },
+    );
+    if (error) throw new Error('cursor_save_failed');
+  };
+
+  let startAfter: string | null = null;
+  const { data: cursorRow, error: cursorErr } = await db.from('cron_state').select('value').eq('key', 'daily_push_cursor').maybeSingle();
+  if (cursorErr) {
+    console.error('cron cursor read failed');
+    return new Response(JSON.stringify({ ok: false, error: 'cron_cursor_read_failed' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+  }
+  startAfter = cursorRow?.value ? String(cursorRow.value) : null;
+
   let users: Array<Record<string, any>>;
   try {
-    users = await fetchAllPages<Record<string, any>>(
-      async (from, to) => await db.from('profiles')
-        .select('id, telegram_id, timezone, push_enabled, push_hour, bot_started, streak_current, last_habit_push_date, streak_risk_push_date, locale')
-        .eq('push_enabled', true).eq('bot_started', true).not('telegram_id', 'is', null)
-        .order('id', { ascending: true }).range(from, to),
-      { pageSize: 1000, maxPages: 50 },
+    const res = await fetchKeysetPages<Record<string, any>>(
+      async (afterId, limit) => {
+        let q = db.from('profiles')
+          .select('id, telegram_id, timezone, push_enabled, push_hour, bot_started, streak_current, last_habit_push_date, streak_risk_push_date, locale')
+          .eq('push_enabled', true).eq('bot_started', true).not('telegram_id', 'is', null);
+        if (afterId) q = q.gt('id', afterId);
+        return await q.order('id', { ascending: true }).limit(limit);
+      },
+      {
+        pageSize: 1000,
+        maxPages: 50,
+        startAfter,
+        onPage: async (lastId) => {
+          await saveCursor(lastId);
+        },
+      },
     );
+    users = res.items;
+    if (res.completed) await saveCursor('');
   } catch (e) {
-    console.error('profiles pagination failed', e);
-    return new Response(JSON.stringify({ ok: false, error: 'profiles_page_failed' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+    const msg = e instanceof Error ? e.message : 'unknown';
+    console.error('profiles pagination failed', msg);
+    const errorCode = msg === 'cursor_save_failed' ? 'cron_cursor_error' : 'profiles_page_failed';
+    return new Response(JSON.stringify({ ok: false, error: errorCode }), { status: 500, headers: { 'Content-Type': 'application/json' } });
   }
 
   const toSend: Array<{ u: Record<string, unknown>; kind: 'habit' | 'risk'; today: string }> = [];

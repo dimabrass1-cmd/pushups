@@ -1,0 +1,35 @@
+# Pushup Battle — Agent Rules
+
+## Runtime & Build
+- Node `>=22.18.0` (`.nvmrc` pins `22`).
+- `npm run build` = ESLint + `tsc --noEmit` + all `node --test tests/*.test.mjs` + Vite single-file build (`scripts/build-copy.mjs`, copies artifacts to repo root and runs `smokeBuild`).
+- `npm run build` and CI (`.github/workflows/ci.yml`) must pass before commit. Never commit or push unless explicitly asked.
+
+## Database & ACLs (hard invariants)
+- Schema changes ONLY via NEW files in `supabase/migrations/`. NEVER edit an already-applied migration file. NEVER create/alter tables manually via Dashboard SQL Editor.
+- All tables are accessed ONLY via `service_role` from Edge Functions; browsers never call PostgREST directly.
+- Every new table MUST:
+  - `ENABLE ROW LEVEL SECURITY` and have NO public/`anon`/`authenticated` policies (ideally zero policies at all).
+  - `REVOKE ALL` from `PUBLIC, anon, authenticated` and `GRANT` only to `service_role`.
+- Every new function MUST `REVOKE EXECUTE` from `PUBLIC, anon, authenticated` and `GRANT EXECUTE` to `service_role`.
+- `tests/sql-acl-gate.test.mjs` applies all migrations to fresh PGlite and enforces RLS, zero policies, zero public/anon/authenticated grants on tables/sequences/functions, and `service_role` EXECUTE on every function. It runs automatically in `npm test`.
+- Edge Functions and migrations must tolerate roles/defaults guarded via `pg_roles` where needed; never assume non-Supabase roles (e.g. `supabase_admin`) exist.
+- NEVER print secrets from `public.app_secrets` in SQL results or logs.
+
+## Edge Functions & Auth
+- Deployed with `verify_jwt: false` intentionally: functions authenticate callers themselves via Telegram `initData` HMAC (`verifyInitData`), `x-dev-key` (dev only), Telegram `secret_token` header (webhook), or `x-cron-secret` (cron).
+- NEVER expose a mutating Edge Function without one of these checks.
+- `pb-bot` webhook MUST return 503 when `webhook_secret` is missing, 403 on bad secret, and 500 on RPC/Telegram failure (so Telegram retries).
+- Payments are idempotent by `telegram_payment_charge_id` / `payload`.
+
+## Release Order (strict)
+1. Apply SQL migration to production FIRST.
+2. Deploy changed Edge Functions (`--no-verify-jwt`), then verify remote `get_edge_function` `sha256` against local esbuild bundle (`bundle:true, format:'esm', platform:'neutral', target:'es2022', charset:'ascii'`, `external:['https://*']`).
+3. Commit/push static build to `main`. GitHub Pages serves repo root: `index1-arena.html` (single-file app), plus `img/`, `models/`, `wasm/` (`index.html` redirects to `./index1-arena.html`).
+
+## Anti-Cheat & Pose Invariants
+- Pushup side-view mode is intentional: `pushView = 'side'` and `setViewMode('side')` in `src/pages/TrainPage.tsx`.
+- Do NOT change exercise recognition thresholds or view modes without an explicit user request.
+- ELO is per exercise: `pb_apply_duel_player` uses `p_ex` (push/squat/situp ratings are separate).
+- Bot duel scores are computed server-side from `bot_schedule` — never trust client-supplied bot results.
+- Offline workouts are idempotent by `(user_id, client_id)` UUID (`clientId`).
