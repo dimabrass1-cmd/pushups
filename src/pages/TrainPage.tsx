@@ -486,6 +486,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           ctx, canvas, latestLmRef.current, video.videoWidth, video.videoHeight,
           showIssue ? hudCacheRef.current.formOk : true,
           showIssue ? hudCacheRef.current.formIssue : null,
+          duelFullscreenCamRef.current ? 'cover' : 'contain',
         );
       }
     }
@@ -2074,6 +2075,15 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const oppDisplayName = oppName || tr('auto.train.opponentFallback', undefined, 'Соперник');
   const duelLike = mode === 'duel' || mode === 'ranked';
   const roundBusy = roundPhase === 'countdown' || roundPhase === 'active';
+  const duelFullscreenCam = duelLike && roundBusy && cameraOn;
+  const duelFullscreenCamRef = useRef(duelFullscreenCam);
+  duelFullscreenCamRef.current = duelFullscreenCam;
+  useEffect(() => {
+    if (!duelFullscreenCam) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = prevOverflow; };
+  }, [duelFullscreenCam]);
   const myName = profile?.displayName || tgUserName() || tr('train.youLabel');
   const ropePct = hud.reps + oppReps > 0 ? Math.max(4, Math.min(96, (hud.reps / (hud.reps + oppReps)) * 100)) : 50;
   const mainQuest: Quest | undefined = quests.find((q) => q.code === 'main');
@@ -2159,12 +2169,18 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const coinsDelta = preRoundStatsRef.current ? Math.max(0, Number(profile?.coins ?? 0) - preRoundStatsRef.current.coins) : 0;
 
   return (
-    <div className="page" style={{ paddingTop: 'max(12px, calc(var(--tg-top-inset, 0px) + 6px))', paddingBottom: 28, position: 'relative' }}>
+    <div className="page" style={{ paddingTop: duelFullscreenCam ? 0 : 'max(12px, calc(var(--tg-top-inset, 0px) + 6px))', paddingBottom: 28, position: 'relative', animation: duelFullscreenCam ? 'none' : undefined }}>
       <style>{`
         @keyframes pbFlyEmo { 0% { transform: translateY(0) scale(.7); opacity: 0; } 15% { opacity: 1; transform: translateY(-20px) scale(1.25); } 100% { transform: translateY(-230px) scale(1.05); opacity: 0; } }
         @keyframes pbPulseSoft { 0%,100% { transform: scale(1); } 50% { transform: scale(1.05); } }
       `}</style>
 
+      {duelFullscreenCam ? (
+        <div style={{ position: 'fixed', top: 'max(6px, var(--tg-top-inset, 0px))', left: 10, right: 10, zIndex: 30, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <button className="btn btn-dark btn-sm" style={{ minHeight: 44, minWidth: 44, border: '1px solid rgba(255,255,255,.16)', background: 'rgba(8,13,24,.78)', backdropFilter: 'blur(6px)' }} onClick={handleBack}>{tr('common.back')}</button>
+          <button className="btn btn-dark btn-sm" style={{ minHeight: 44, minWidth: 44, border: '1px solid rgba(255,255,255,.16)', background: 'rgba(8,13,24,.78)', backdropFilter: 'blur(6px)' }} onClick={toggleSound} title={tr('profile.soundTitle')}>{soundOn ? '🔊' : '🔇'}</button>
+        </div>
+      ) : (
       <div className="row between mb12" style={{ alignItems: 'center' }}>
         <div className="row" style={{ gap: 8, minWidth: 0 }}>
           <button className="btn btn-dark btn-sm" onClick={handleBack}>{tr('common.back')}</button>
@@ -2178,9 +2194,15 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           <button className="btn btn-dark btn-sm" style={{ minWidth: 42 }} onClick={toggleSound} title={tr('profile.soundTitle')}>{soundOn ? '🔊' : '🔇'}</button>
         </div>
       </div>
+      )}
 
       {backConfirm && (
-        <div className="card mb12" style={{ padding: 12, borderColor: 'rgba(251,191,36,.6)' }}>
+        <div
+          className="card mb12"
+          style={duelFullscreenCam
+            ? { position: 'fixed', top: '50%', left: 16, right: 16, transform: 'translateY(-50%)', zIndex: 50, marginBottom: 0, padding: 12, background: '#1c2234', borderColor: 'rgba(251,191,36,.6)' }
+            : { padding: 12, borderColor: 'rgba(251,191,36,.6)' }}
+        >
           <div className="bold small">{tr('auto.train.surrenderTitle', undefined, 'Идёт раунд! Выйти и остановить таймер?')}</div>
           <div className="row mt8">
             <button className="btn btn-danger btn-sm" style={{ flex: 1 }} onClick={handleBack}>{tr('train.exitBtn')}</button>
@@ -2398,7 +2420,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       )}
 
       {duelLike && roundBusy && connState !== 'connected' && !isBotMatch && (
-        <div className="card mb8 row between" style={{ padding: '8px 12px', borderColor: 'rgba(251,191,36,.45)', gap: 8 }}>
+        <div
+          className="card mb8 row between"
+          style={duelFullscreenCam
+            ? { position: 'fixed', top: 'calc(max(8px, var(--tg-top-inset, 0px)) + 266px)', left: 10, right: 10, zIndex: 29, marginBottom: 0, padding: '8px 12px', background: 'rgba(20,22,31,.94)', borderColor: 'rgba(251,191,36,.45)', gap: 8 }
+            : { padding: '8px 12px', borderColor: 'rgba(251,191,36,.45)', gap: 8 }}
+        >
           <span className="small bold" style={{ color: '#fcd34d', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{statusText}</span>
           {mode === 'duel' && (
             <button className="btn btn-dark btn-sm" onClick={restartRoomConnection}>{tr('train.reconnect')}</button>
@@ -2410,7 +2437,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       <div
         ref={stageRef}
         className="cam-stage"
-        style={{
+        style={duelFullscreenCam ? {
+          position: 'fixed', inset: 0, zIndex: 20, width: '100vw', height: '100dvh',
+          background: '#070b14', borderRadius: 0, overflow: 'hidden', border: 'none',
+        } : {
           position: 'relative', width: '100%',
           aspectRatio: cameraIdleOff ? 'auto' : String(videoAspect || 3 / 4),
           height: cameraIdleOff ? 172 : undefined,
@@ -2429,10 +2459,14 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
               const v = e.currentTarget;
               if (v.videoWidth && v.videoHeight) setVideoAspect(v.videoWidth / v.videoHeight);
             }}
-            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }}
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: duelFullscreenCam ? 'cover' : 'contain' }}
           />
           <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
         </div>
+
+        {duelFullscreenCam && (
+          <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 300, zIndex: 2, pointerEvents: 'none', background: 'linear-gradient(180deg, rgba(4,8,18,.52) 0%, rgba(4,8,18,0) 100%)' }} />
+        )}
 
         {/* Score HUD top-left (solo only — duel uses the scoreboard card) */}
         {!cameraIdleOff && !duelLike && (
@@ -2459,7 +2493,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
         {/* Duel scoreboard card (outside mirror wrapper) */}
         {duelLike && (roundPhase === 'countdown' || roundPhase === 'active' || (oppConnected && !duelResult && roundPhase !== 'finished')) && (
-          <div style={{ position: 'absolute', top: 10, left: 10, right: 10, zIndex: 4, pointerEvents: 'none', background: 'rgba(20,22,31,.95)', borderRadius: 24, border: '1px solid rgba(255,255,255,.09)', padding: '10px 14px 12px', boxShadow: '0 10px 28px rgba(0,0,0,.42)' }}>
+          <div style={{ position: 'absolute', top: duelFullscreenCam ? 'calc(max(8px, var(--tg-top-inset, 0px)) + 56px)' : 10, left: 10, right: 10, maxWidth: 520, marginLeft: 'auto', marginRight: 'auto', zIndex: 4, pointerEvents: 'none', background: 'rgba(20,22,31,.95)', borderRadius: 24, border: '1px solid rgba(255,255,255,.09)', padding: '10px 14px 12px', boxShadow: '0 10px 28px rgba(0,0,0,.42)' }}>
             <div style={{ textAlign: 'center', textTransform: 'uppercase', letterSpacing: '.14em', fontSize: 11, fontWeight: 700, color: '#9ca3af' }}>
               {mode === 'ranked' ? titleByMode.ranked : titleByMode.duel}
             </div>
@@ -2520,7 +2554,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
         {/* Depth bar + technique hint near bottom, above controls */}
         {cameraOn && (
-        <div style={{ position: 'absolute', left: 10, right: 10, bottom: 10, zIndex: 3, pointerEvents: 'none' }}>
+        <div style={{ position: 'absolute', left: 10, right: 10, bottom: duelFullscreenCam ? 'calc(76px + max(env(safe-area-inset-bottom, 0px), var(--tg-bottom-inset, 0px)))' : 10, maxWidth: duelFullscreenCam ? 520 : undefined, marginLeft: 'auto', marginRight: 'auto', zIndex: 3, pointerEvents: 'none' }}>
           {!(duelLike && roundBusy) && (
             <div style={{ background: 'rgba(8,13,24,.72)', borderRadius: 14, padding: '7px 10px', marginBottom: 8 }}>
               <div className="between" style={{ fontSize: 10, fontWeight: 800, color: '#cbd5e1', marginBottom: 4 }}>
@@ -2563,7 +2597,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       </div>
 
       {/* Primary controls below camera */}
-      <div className="mt12 col" style={{ gap: 10 }}>
+      <div
+        className="mt12 col"
+        style={duelFullscreenCam
+          ? { position: 'fixed', left: 12, right: 12, bottom: 'max(10px, env(safe-area-inset-bottom, 0px), var(--tg-bottom-inset, 0px))', zIndex: 30, gap: 10, marginTop: 0 }
+          : { gap: 10 }}
+      >
         {!cameraOn && camStatus === 'off' && mode !== 'ranked' && (
           <div className="card" style={{ padding: 14, borderColor: camError ? 'rgba(239,68,68,.55)' : undefined }}>
             <div className="row" style={{ gap: 10, alignItems: 'center' }}>
@@ -2687,7 +2726,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             )}
 
             {roundBusy && (
-              <button className="btn btn-danger btn-block" onClick={surrenderRound}>
+              <button className="btn btn-danger btn-block" style={duelFullscreenCam ? { maxWidth: 520, width: '100%', alignSelf: 'center' } : undefined} onClick={surrenderRound}>
                 {surrenderConfirm ? tr('auto.train.surrenderConfirmBtn', undefined, 'Точно сдаться? Нажми ещё раз') : tr('auto.train.surrenderBtn', undefined, 'Сдаться')}
               </button>
             )}

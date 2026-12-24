@@ -18,6 +18,29 @@ export const BONES: Array<[number, number]> = [
 
 export const JOINTS = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 
+export interface VideoFitRect {
+  scale: number;
+  ox: number;
+  oy: number;
+  width: number;
+  height: number;
+}
+
+export function computeVideoFitRect(
+  canvasWidth: number,
+  canvasHeight: number,
+  videoWidth: number,
+  videoHeight: number,
+  fit: 'contain' | 'cover' = 'contain',
+): VideoFitRect {
+  const sx = canvasWidth / videoWidth;
+  const sy = canvasHeight / videoHeight;
+  const scale = fit === 'cover' ? Math.max(sx, sy) : Math.min(sx, sy);
+  const width = videoWidth * scale;
+  const height = videoHeight * scale;
+  return { scale, width, height, ox: (canvasWidth - width) / 2, oy: (canvasHeight - height) / 2 };
+}
+
 export function drawPose(
   ctx: CanvasRenderingContext2D,
   canvas: HTMLCanvasElement,
@@ -26,17 +49,17 @@ export function drawPose(
   vh: number,
   formOk: boolean,
   formIssue: string | null,
+  fit: 'contain' | 'cover' = 'contain',
 ) {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   if (!lm || !vw || !vh) return;
-  const scale = Math.min(canvas.width / vw, canvas.height / vh);
-  const ox = (canvas.width - vw * scale) / 2;
-  const oy = (canvas.height - vh * scale) / 2;
+  const { scale, ox, oy } = computeVideoFitRect(canvas.width, canvas.height, vw, vh, fit);
   const px = (i: number) => ox + lm[i].x * vw * scale;
   const py = (i: number) => oy + lm[i].y * vh * scale;
   const visOk = (i: number) => !!lm[i] && Number.isFinite(lm[i].x) && Number.isFinite(lm[i].y) && (lm[i].visibility ?? 1) >= 0.5;
   const color = formOk ? '#22e66b' : (formIssue === 'frame' ? '#fb923c' : '#ef4444');
-  const width = Math.max(4, Math.min(8, 3.5 * (window.devicePixelRatio || 1)));
+  const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
+  const width = Math.max(4, Math.min(8, 3.5 * dpr));
 
   ctx.save();
   ctx.lineCap = 'round';
