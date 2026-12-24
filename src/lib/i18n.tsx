@@ -37,10 +37,21 @@ function applyParams(str: string, params?: Record<string, string | number>): str
   return str.replace(/\{(\w+)\}/g, (m, k) => (params[k] !== undefined && params[k] !== null ? String(params[k]) : m));
 }
 
+function lookup(
+  lang: LangCode,
+  key: string,
+  params?: Record<string, string | number>,
+  defaultValue?: string,
+): string {
+  let base = dictionaries[lang]?.[key];
+  if (base === undefined && lang !== 'ru') base = dictionaries.en?.[key];
+  if (base === undefined && defaultValue !== undefined) base = defaultValue;
+  if (base === undefined && lang === 'ru') base = ru[key];
+  return applyParams(base ?? key, params);
+}
+
 export function translate(key: string, params?: Record<string, string | number>, defaultValue?: string): string {
-  const dict = dictionaries[activeLang];
-  const base = (dict && dict[key]) || (activeLang !== 'en' && dictionaries.en?.[key]) || ru[key] || defaultValue || key;
-  return applyParams(base, params);
+  return lookup(activeLang, key, params, defaultValue);
 }
 
 function normalizeLang(raw?: string | null): LangCode | null {
@@ -119,9 +130,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const t = useCallback((key: string, params?: Record<string, string | number>, defaultValue?: string) => {
-    const dict = dictionaries[lang];
-    const base = (dict && dict[key]) || (lang !== 'en' && dictionaries.en?.[key]) || ru[key] || defaultValue || key;
-    return applyParams(base, params);
+    return lookup(lang, key, params, defaultValue);
   }, [lang]);
 
   const value = useMemo<I18nShape>(() => ({

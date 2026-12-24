@@ -1,4 +1,10 @@
-import { admin, APP_URL, esc, getSecret, LEAGUE_TIERS, localDateStr, localHour, plural, sendTg, validTz } from './common.ts';
+import { admin, APP_URL, getSecret, localDateStr, localHour, sendTg, validTz } from '../_shared/common.ts';
+import {
+  habitMessages,
+  playDuelButton,
+  streakRiskMessage,
+  weeklyLeagueNotification,
+} from '../_shared/pushMessages.ts';
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok');
@@ -14,7 +20,7 @@ Deno.serve(async (req: Request) => {
   const { data: pendingRes } = await db.from('league_results').select('*').eq('notified', false).limit(200);
   if (pendingRes && pendingRes.length) {
     const uids = Array.from(new Set(pendingRes.map((r) => r.user_id)));
-    const { data: ps } = await db.from('profiles').select('id, telegram_id, timezone, push_enabled, bot_started').in('id', uids);
+    const { data: ps } = await db.from('profiles').select('id, telegram_id, timezone, push_enabled, bot_started, locale').in('id', uids);
     const pmap: Record<string, Record<string, unknown>> = {};
     for (const p of ps || []) pmap[p.id] = p;
     for (const r of pendingRes) {
@@ -26,12 +32,14 @@ Deno.serve(async (req: Request) => {
       const tz = validTz(p.timezone);
       const hr = localHour(tz);
       if (hr < 10 || hr >= 20) continue;
-      const after = LEAGUE_TIERS[Math.max(0, Math.min(4, r.tier_after))];
-      let text = `🏆 <b>Итоги недели в лиге!</b>\nМесто: <b>#${r.rank}</b> из ${r.cohort_size}. Награда: +${r.coins_awarded} монет.`;
-      if (r.tier_after > r.tier_before) text = `🏆 <b>Повышение в лиге!</b>\nТы занял <b>#${r.rank}</b> место и перешёл в <b>${after.icon} ${after.name}</b>! Награда: +${r.coins_awarded} монет.`;
-      else if (r.rank === 1) text = `👑 <b>Ты — чемпион недели!</b> Первое место в лиге и +${r.coins_awarded} монет на счету. Огурчик гордится!`;
-      else if (r.tier_after < r.tier_before) text = `📉 Лига пересобралась: прошлая неделя — #${r.rank}. Всё можно вернуть за неделю — Огурчик верит! Бонус: +${r.coins_awarded} монет.`;
-      const res = await sendTg(Number(p.telegram_id), text, [[{ text: '🏆 Открыть лигу', web_app: { url: `${APP_URL}#/league` } }]]);
+      const msg = weeklyLeagueNotification(p.locale, {
+        rank: r.rank,
+        cohortSize: r.cohort_size,
+        coins: r.coins_awarded,
+        tierBefore: Number(r.tier_before) || 0,
+        tierAfter: Number(r.tier_after) || 0,
+      });
+      const res = await sendTg(Number(p.telegram_id), msg.text, [[{ text: msg.button, web_app: { url: `${APP_URL}#/league` } }]]);
       if (res.ok) {
         pushesSent++;
         await db.from('league_results').update({ notified: true }).eq('user_id', r.user_id).eq('week_start', r.week_start);
@@ -44,7 +52,7 @@ Deno.serve(async (req: Request) => {
 
   // 2. Daily habit & streak-risk pushes
   const { data: users } = await db.from('profiles')
-    .select('id, telegram_id, timezone, push_enabled, push_hour, bot_started, streak_current, last_habit_push_date, streak_risk_push_date')
+    .select('id, telegram_id, timezone, push_enabled, push_hour, bot_started, streak_current, last_habit_push_date, streak_risk_push_date, locale')
     .eq('push_enabled', true).eq('bot_started', true).not('telegram_id', 'is', null).limit(2000);
 
   const toSend: Array<{ u: Record<string, unknown>; kind: 'habit' | 'risk'; today: string }> = [];
@@ -83,18 +91,13 @@ Deno.serve(async (req: Request) => {
         const streak = Number(u.streak_current) || 0;
         let text = '';
         if (kind === 'risk') {
-          text = `🥒 <b>Серия ${streak} ${plural(streak, 'день', 'дня', 'дней')} под угрозой!</b>\nОгурчик не хочет её терять. Сыграй одну дуэль до конца дня — и завтра продолжим!`;
+          text = streakRiskMessage(u.locale, streak);
         } else {
-          const variants = [
-            `⚔️ Огурчик размялся и ждёт соперника — то есть тебя! Одна дуэль на 60 секунд сегодня — и день засчитан в серию.`,
-            streak > 0
-              ? `🔥 Серия <b>${streak} ${plural(streak, 'день', 'дня', 'дней')}</b> держится на дуэлях. Сыграй один бой сегодня, чтобы продлить её!`
-              : `💪 Новый день — новый бой! Найди соперника или позови друга — камера честно посчитает каждый повтор.`,
-          ];
+          const variants = habitMessages(u.locale, streak);
           const seed = (String(u.id).charCodeAt(0) + today.charCodeAt(8) * 31) % variants.length;
           text = variants[seed];
         }
-        const res = await sendTg(Number(u.telegram_id), text, [[{ text: '⚔️ Сыграть дуэль', web_app: { url: `${APP_URL}?startapp=duel#/duel` } }]]);
+        const res = await sendTg(Number(u.telegram_id), text, [[{ text: playDuelButton(u.locale), web_app: { url: `${APP_URL}?startapp=duel#/duel` } }]]);
         if (res.ok) {
           pushesSent++;
           const upd: Record<string, unknown> = {};
@@ -112,5 +115,3 @@ Deno.serve(async (req: Request) => {
 
   return new Response(JSON.stringify({ ok: true, settledCohorts: settledCount || 0, pushesSent }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 });
-
-void esc;

@@ -23,11 +23,9 @@ function tabFromSearch(search?: Record<string, string>): Tab {
   return 'character';
 }
 
-function achProgress(code: string, profile: Profile) {
+function achProgress(code: string, profile: Profile, extra: { leagueWins: number; leagueTop3: number; challengeWins: number }) {
   try {
-    const raw: any = getAchievementProgress(code, profile, {
-      leagueWins: 0, leagueTop3: 0, challengeWins: 0,
-    });
+    const raw: any = getAchievementProgress(code, profile, extra);
     const cur = Number(raw?.cur ?? 0) || 0;
     const target = Number(raw?.target ?? 1) || 1;
     return { cur, target, done: Boolean(raw?.done), pct: Math.min(100, Math.max(0, (cur / target) * 100)) };
@@ -82,7 +80,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
   const { t: tr, lang, setLang } = useI18n();
   const {
     ready, profile, saveSettings, calibrate, pushToast, refresh, recentWorkouts,
-    unlockedAchievements, weekActiveDays,
+    unlockedAchievements, weekActiveDays, achievementStats,
   } = useStore();
 
   const [tab, setTab] = useState<Tab>(() => tabFromSearch(search));
@@ -233,7 +231,11 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
   };
 
   const achRows = ACH_LIST.map((a) => {
-    const p = achProgress(a.code, profile);
+    const p = achProgress(a.code, profile, {
+      leagueWins: achievementStats.leagueWins,
+      leagueTop3: achievementStats.leagueTop3,
+      challengeWins: achievementStats.challengeWins,
+    });
     const open = unlockedAchievements.includes(a.code) || p.done;
     return { a, p, open };
   });
@@ -337,7 +339,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
                 <div className="bold" style={{ fontSize: 13, lineHeight: 1.25 }}>{achText[a.code]?.t || a.title}</div>
                 <div className="muted" style={{ fontSize: 11, lineHeight: 1.3, marginTop: 4, flex: 1 }}>{achText[a.code]?.d || a.desc}</div>
                 <div className={`bar mt8${open ? ' bar-gold' : ''}`} style={{ height: 6 }}>
-                  <i style={{ width: `${p.pct}%` }} />
+                  <i style={{ width: `${open ? 100 : p.pct}%` }} />
                 </div>
                 <div className="small muted mt8" style={{ fontSize: 11 }}>
                   {open ? <b style={{ color: '#4ade80' }}>{tr('auto.profile.achDone', undefined, 'Получено ✓')}</b> : `${Math.min(p.cur, p.target)} / ${p.target}`}

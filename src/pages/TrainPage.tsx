@@ -9,292 +9,27 @@ import { useStore } from '../lib/store';
 import { haptic, shareUrl, copyText, tgUserName } from '../lib/telegram';
 import type { ChallengeInfo, Quest, WorkoutResult } from '../lib/types';
 import { getSharedLandmarker, preloadPoseModel } from '../lib/posePreload';
-import { enqueuePendingWorkout, flushPendingWorkouts, getPendingWorkouts, removePendingWorkout, subscribePendingWorkouts } from '../lib/pendingWorkouts';
+import { clearRejectedWorkouts, flushPendingWorkouts, getPendingWorkouts, getRejectedWorkouts, subscribePendingWorkouts } from '../lib/pendingWorkouts';
+import { isPlausibleScoreDelta, isJoinStatusAcceptable, isPlausibleP2PScore, isTransientBotStartFailure, isValidMatchId, matchesDuelMid, sanitizeBotSchedule, selectReusableBotSession } from '../lib/duelProtocol';
+import { computeWorkoutDurationSec, saveWorkoutWithFallback } from '../lib/workoutSync';
+import type { BotStartAttempt } from '../lib/duelProtocol';
 import { CameraGuide } from './CameraGuide';
 import { useI18n, SPEECH_LANG } from '../lib/i18n';
 import type { LangCode } from '../lib/i18n';
 import { DuelShopModal } from '../components/DuelShopModal';
-
-type ExerciseKey = 'push' | 'squat' | 'situp';
-type Mode = 'free' | 'daily' | 'duel' | 'ranked' | 'challenge';
-type RoundPhase = 'idle' | 'countdown' | 'active' | 'finished';
-type CamStatus = 'off' | 'model' | 'camera' | 'on';
-
-interface HudState {
-  reps: number;
-  bestSet: number;
-  curSet: number;
-  qualityPct: number;
-  depthPct: number;
-  phase: string;
-  ready: boolean;
-  formOk: boolean;
-  formIssue: string | null;
-  hintKey: string;
-}
-
-interface SetSummary {
-  reps: number;
-  bestSet: number;
-  qualityPct: number;
-  durationSec: number;
-  offline?: boolean;
-}
-
-interface DuelResultState {
-  outcome: 'win' | 'lose' | 'draw';
-  title: string;
-  subtitle: string;
-  myScore: number;
-  oppScore: number;
-  confirmed: boolean;
-  eloPending: boolean;
-  eloFailed: boolean;
-  delta?: number;
-  newElo?: number;
-  isBot?: boolean;
-  ticketsLeft?: number;
-  ticketsDelta?: number;
-  dailyFree?: boolean;
-}
-
-interface FlyingEmoji {
-  id: number;
-  e: string;
-  left: number;
-}
-
-interface PosePoint {
-  x: number;
-  y: number;
-  z?: number;
-  visibility?: number;
-}
-
-interface DetectResult {
-  landmarks?: PosePoint[][];
-  worldLandmarks?: PosePoint[][];
-}
-
-const EXERCISES: ExerciseKey[] = ['push', 'squat', 'situp'];
-const MODES: Mode[] = ['free', 'daily', 'duel', 'ranked', 'challenge'];
-const EMOS = ['🔥', '💪', '😂', '😈', '👏'];
-const MILESTONES = [5, 10, 25, 50];
-const RANKED_BOT_FALLBACK_SEC = 25;
-
-const INITIAL_HUD: HudState = {
-  reps: 0, bestSet: 0, curSet: 0, qualityPct: 100, depthPct: 0,
-  phase: 'up', ready: false, formOk: true, formIssue: null, hintKey: 'start_cam',
-};
-
-const BONES: Array<[number, number]> = [
-  [11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24],
-  [23, 25], [25, 27], [24, 26], [26, 28], [15, 17], [17, 19], [15, 21], [16, 18],
-  [18, 20], [16, 22], [27, 29], [29, 31], [28, 30], [30, 32], [27, 31], [28, 32],
-];
-
-const JOINTS = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
-
-function isExercise(v: string | undefined): v is ExerciseKey {
-  return v === 'push' || v === 'squat' || v === 'situp';
-}
-
-function isMode(v: string | undefined): v is Mode {
-  return MODES.includes(v as Mode);
-}
-
-function normalizeRoom(v: string | undefined): string {
-  const s = String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
-  return s.length >= 3 ? s : '';
-}
-
-function sanitizeRoomKey(v: string): string {
-  const s = String(v || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 40);
-  return s || 'pb-room';
-}
-
-function randomRoomCode(): string {
-  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
-  let out = '';
-  for (let i = 0; i < 6; i++) out += alphabet[Math.floor(Math.random() * alphabet.length)];
-  return out;
-}
-
-function getMyElo(profile: ReturnType<typeof useStore>['profile'], _ex: ExerciseKey): number {
-  if (!profile) return 1000;
-  return profile.elo ?? profile.eloPush ?? 1000;
-}
-
-function clampNum(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
-}
-
-function genUuid(): string {
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  } catch {}
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    return (c === 'x' ? r : ((r & 0x3) | 0x8)).toString(16);
-  });
-}
-
-function computeBotElo(myElo: number, level: number): number {
-  const lv = clampNum(Number(level) || 1, 1, 40);
-  const effective = myElo * 0.8 + (1000 + (lv - 1) * 14) * 0.2;
-  return clampNum(Math.round(effective + (Math.random() * 110 - 40)), 500, 2400);
-}
-
-function buildBotSchedule(ex: string, botElo: number, level: number): number[] {
-  const lv = clampNum(Number(level) || 1, 1, 40);
-  const eloMix = botElo * 0.85 + (1000 + (lv - 1) * 14) * 0.15;
-  let base: number;
-  if (ex === 'squat') base = clampNum(Math.round(12 + (eloMix - 700) * 0.038), 14, 85);
-  else if (ex === 'situp') base = clampNum(Math.round(8 + (eloMix - 700) * 0.026), 10, 55);
-  else base = clampNum(Math.round(8 + (eloMix - 700) * 0.028), 10, 60);
-  const target = Math.max(5, Math.round(base * (1 + (Math.random() * 0.2 - 0.1))));
-
-  const startAt = 1800 + Math.random() * 1200;
-  const endAt = 57000 + Math.random() * 500;
-  const weights: number[] = [];
-  for (let k = 0; k < target; k++) {
-    const u = k / Math.max(1, target - 1);
-    weights.push(1 + 0.32 * Math.pow(u, 1.12) + (Math.random() * 0.26 - 0.13));
-  }
-  const sumW = weights.reduce((a, b) => a + b, 0);
-  const span = endAt - startAt;
-  const raw: number[] = [];
-  let acc = startAt;
-  for (let k = 0; k < target; k++) {
-    raw.push(acc);
-    acc += (span / sumW) * weights[k];
-  }
-  for (let k = 1; k < raw.length; k++) raw[k] = Math.max(raw[k], raw[k - 1] + 900);
-  if (raw[raw.length - 1] > 57500) {
-    const even = (57500 - startAt) / Math.max(1, raw.length - 1);
-    return raw.map((_, k) => Math.round(startAt + even * k));
-  }
-  return raw.map((v) => Math.round(v));
-}
-
-function camErrorText(err: unknown, trFn: (key: string, params?: Record<string, string | number>, defaultValue?: string) => string): string {
-  if (typeof window !== 'undefined' && !window.isSecureContext && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
-    return trFn('auto.train.errHttps', undefined, 'Камера работает только по HTTPS. Открой Pushup Battle по защищённой ссылке и попробуй снова.');
-  }
-  const name = (err as { name?: string } | null)?.name || '';
-  if (name === 'NotAllowedError' || name === 'SecurityError') {
-    return trFn('auto.train.errNotAllowed', undefined, 'Доступ к камере запрещён. Разреши камеру в настройках Telegram / браузера и попробуй ещё раз');
-  }
-  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return trFn('auto.train.errNotFound', undefined, 'Камера не найдена на устройстве');
-  if (name === 'camera_timeout') return trFn('auto.train.errTimeout', undefined, 'Камера долго не отвечает. Закрой другие приложения с камерой, разреши доступ и нажми «Попробовать снова»');
-  if (name === 'NotReadableError' || name === 'TrackStartError') return trFn('auto.train.errBusy', undefined, 'Камера занята другим приложением — закрой их и повтори');
-  if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') return trFn('auto.train.errConstraints', undefined, 'Не удалось подобрать параметры камеры. Попробуй ещё раз.');
-  return trFn('auto.train.errGeneric', undefined, 'Не получилось включить камеру. Проверь разрешение доступа и попробуй ещё раз');
-}
-
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => {
-      const err = new Error('camera_timeout');
-      (err as any).name = 'camera_timeout';
-      reject(err);
-    }, ms);
-    p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
-  });
-}
-
-async function openCameraStream(): Promise<MediaStream> {
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error('insecure_or_unsupported');
-  const base = { width: { ideal: 960 }, height: { ideal: 1280 }, frameRate: { ideal: 30 } };
-  try {
-    return await withTimeout(navigator.mediaDevices.getUserMedia({
-      video: { ...base, facingMode: { exact: 'user' } }, audio: false,
-    }), 20000);
-  } catch (firstErr) {
-    const name = (firstErr as { name?: string } | null)?.name || '';
-    if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError' || name === 'NotFoundError') {
-      try {
-        return await withTimeout(navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } }), 15000);
-      } catch {
-        return await withTimeout(navigator.mediaDevices.getUserMedia({ video: true, audio: false }), 15000);
-      }
-    }
-    throw firstErr;
-  }
-}
-
-function drawPose(
-  ctx: CanvasRenderingContext2D,
-  canvas: HTMLCanvasElement,
-  lm: Array<{ x: number; y: number; visibility?: number }> | null,
-  vw: number,
-  vh: number,
-  formOk: boolean,
-  formIssue: string | null,
-) {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  if (!lm || !vw || !vh) return;
-  const scale = Math.min(canvas.width / vw, canvas.height / vh);
-  const ox = (canvas.width - vw * scale) / 2;
-  const oy = (canvas.height - vh * scale) / 2;
-  const px = (i: number) => ox + lm[i].x * vw * scale;
-  const py = (i: number) => oy + lm[i].y * vh * scale;
-  const visOk = (i: number) => !!lm[i] && Number.isFinite(lm[i].x) && Number.isFinite(lm[i].y) && (lm[i].visibility ?? 1) >= 0.5;
-  const color = formOk ? '#22e66b' : (formIssue === 'frame' ? '#fb923c' : '#ef4444');
-  const width = Math.max(4, Math.min(8, 3.5 * (window.devicePixelRatio || 1)));
-
-  ctx.save();
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (const [a, b] of BONES) {
-    if (!visOk(a) || !visOk(b)) continue;
-    ctx.beginPath();
-    ctx.moveTo(px(a), py(a));
-    ctx.lineTo(px(b), py(b));
-    ctx.strokeStyle = 'rgba(3, 10, 20, 0.75)';
-    ctx.lineWidth = width + 4;
-    ctx.stroke();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    ctx.stroke();
-  }
-  const radius = Math.max(5, width * 1.25);
-  for (const i of JOINTS) {
-    if (!visOk(i)) continue;
-    ctx.beginPath();
-    ctx.arc(px(i), py(i), radius, 0, Math.PI * 2);
-    ctx.fillStyle = color;
-    ctx.fill();
-    ctx.lineWidth = Math.max(2, radius * 0.42);
-    ctx.strokeStyle = '#f8fafc';
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-function ModalShell({ children }: { children: React.ReactNode }) {
-  return (
-    <div
-      style={{
-        position: 'fixed', inset: 0, background: 'rgba(8,11,20,.88)', zIndex: 60,
-        display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16,
-      }}
-    >
-      <div className="card" style={{ width: '100%', maxWidth: 460, maxHeight: '92dvh', overflowY: 'auto', textAlign: 'center' }}>
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function StatTile({ label, value, accent }: { label: string; value: string; accent?: string }) {
-  return (
-    <div className="card" style={{ padding: '10px 8px', borderRadius: 16, background: 'rgba(255,255,255,.04)' }}>
-      <div style={{ fontFamily: "'Rubik', sans-serif", fontSize: 24, fontWeight: 900, color: accent || '#f8fafc' }}>{value}</div>
-      <div className="muted small">{label}</div>
-    </div>
-  );
-}
+import {
+  EXERCISES, EMOS, INITIAL_HUD, MILESTONES, RANKED_BOT_FALLBACK_SEC,
+  duelLikeForCanvas, exerciseEngineMismatch, genUuid, getMyElo, isExercise, isMode,
+  normalizeRoom, randomRoomCode, readStoredBotStartAttempt, sanitizeRoomKey, writeStoredBotStartAttempt,
+} from '../game/trainUtils';
+import type {
+  CamStatus, DuelResultState, ExerciseKey, FlyingEmoji, HudState, Mode, RoundPhase, SetSummary,
+} from '../game/trainUtils';
+import { drawPose } from '../pose/drawPose';
+import type { DetectResult } from '../pose/drawPose';
+import { camErrorText, isModelLoadError, openCameraStream, stopMediaStream } from '../pose/cameraController';
+import { WorkoutResultModal } from '../components/train/WorkoutResultModal';
+import { DuelResultModal } from '../components/train/DuelResultModal';
 
 export function TrainPage({ search, go }: { search: Record<string, string>; go: (to: string) => void }) {
   const { t: tr, lang } = useI18n();
@@ -304,7 +39,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   trRef.current = tr;
   const {
     profile, quests, challenges, getChallenge, recordWorkout, reportDuel, createChallenge, claimQuest, calibrate, mascotSay, track, pushToast,
-    duelTickets, startDuelSession, startDailyBotSession, reportBotDuel, refundDuelTicket,
+    duelTickets, startDuelSession, startDailyBotSession, createDuelMatch, joinDuelMatch, reportBotDuel, refundDuelTicket,
   } = useStore();
   const challengesLiveRef = useRef(challenges);
   challengesLiveRef.current = challenges;
@@ -370,6 +105,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const [guideOpen, setGuideOpen] = useState(false);
   const exMenuRef = useRef<HTMLDivElement | null>(null);
   const [pendingCount, setPendingCount] = useState(() => getPendingWorkouts().length);
+  const [rejectedCount, setRejectedCount] = useState(() => getRejectedWorkouts().length);
   const [sendingPending, setSendingPending] = useState(false);
   const sendingPendingRef = useRef(false);
   const [manualSyncOk, setManualSyncOk] = useState(false);
@@ -436,6 +172,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const oppPidRef = useRef<string | null>(null);
   const roomKeyRef = useRef('');
   const oppRepsRef = useRef(0);
+  const lastOppScorePerfRef = useRef(0);
   const oppFinishedRef = useRef(false);
   const roleRef = useRef<'roomHost' | 'roomGuest' | 'queueHost' | 'queueClient' | null>(null);
   const isHostRoundRef = useRef(isHostInRound);
@@ -478,11 +215,23 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const botStartInflightRef = useRef(false);
   const ticketSessionIdRef = useRef<string | null>(null);
   const ticketSessionPromiseRef = useRef<Promise<any> | null>(null);
+  const duelMatchIdRef = useRef<string | null>(null);
+  const duelMatchPromiseRef = useRef<{ key: string; promise: Promise<any> } | null>(null);
+  const roundStartInflightRef = useRef(false);
+  const roundStartSeqRef = useRef(0);
+  const hostWaitingBoundRef = useRef<string | null>(null);
+  const boundWaitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const matchBoundPerfRef = useRef(0);
+  const duelSettledRef = useRef(true);
+  const beginCountdownRef = useRef<(sendStart?: boolean) => void>(() => {});
+  const pollDuelNowRef = useRef<(() => void) | null>(null);
+  const botStartAttemptRef = useRef<BotStartAttempt | null>(readStoredBotStartAttempt());
+  const workoutClientIdRef = useRef<string | null>(null);
   const startBotMatchRef = useRef<() => Promise<void>>(async () => {});
   const dailyFreeBotRef = useRef(false);
   const preRoundStatsRef = useRef<{ xp: number; coins: number; streak: number } | null>(null);
 
-  const itRef = useRef<(fromRemote?: boolean) => void>(() => {});
+  const itRef = useRef<(fromRemote?: boolean, remoteMatchId?: string) => void>(() => {});
   const setupConnRef = useRef<(conn: DataConnection, roomKeyHint?: string) => void>(() => {});
   const handleDataRef = useRef<(e: unknown, conn: DataConnection) => void>(() => {});
   const roundTickRef = useRef<(nowPerf: number) => void>(() => {});
@@ -533,10 +282,35 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     } catch { /* ignore */ }
   }, []);
 
+  const resetDuelMatchBinding = useCallback(() => {
+    roundStartSeqRef.current += 1;
+    roundStartInflightRef.current = false;
+    if (boundWaitTimerRef.current) { clearTimeout(boundWaitTimerRef.current); boundWaitTimerRef.current = null; }
+    hostWaitingBoundRef.current = null;
+    matchBoundPerfRef.current = 0;
+    duelSettledRef.current = true;
+    pollDuelNowRef.current = null;
+    duelMatchIdRef.current = null;
+    duelMatchPromiseRef.current = null;
+    ticketSessionIdRef.current = null;
+    ticketSessionPromiseRef.current = null;
+  }, []);
+
+  const abandonDuelMatchBinding = useCallback(() => {
+    const pendingHostMid = hostWaitingBoundRef.current;
+    const pendingHostSid = pendingHostMid ? ticketSessionIdRef.current : null;
+    resetDuelMatchBinding();
+    if (pendingHostSid) void refundDuelTicket(pendingHostSid);
+  }, [refundDuelTicket, resetDuelMatchBinding]);
+
   const sendPeer = useCallback((payload: Record<string, unknown>) => {
     const c = connRef.current;
     if (c && c.open) {
-      try { c.send(payload); } catch { /* ignore */ }
+      const withMid = payload.t === 'hi' || payload.t === 'start' || payload.t === 'n' || payload.t === 'final'
+        || payload.t === 'surrender' || payload.t === 'bound' || payload.t === 'join_failed'
+        ? { ...payload, mid: payload.mid !== undefined ? payload.mid : duelMatchIdRef.current || undefined }
+        : payload;
+      try { c.send(withMid); } catch { /* ignore */ }
     }
   }, []);
 
@@ -605,10 +379,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     cameraOnRef.current = false;
     setCameraOn(false);
     setCamStatus('off');
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
-      streamRef.current = null;
-    }
+    stopMediaStream(streamRef.current);
+    streamRef.current = null;
     const v = videoRef.current;
     if (v) {
       try { v.pause(); } catch { /* ignore */ }
@@ -744,7 +516,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       const [, stream] = await Promise.all([modelPromise, streamPromise]);
       acquired = stream;
       if (unmountedRef.current) {
-        stream.getTracks().forEach((t) => t.stop());
+        stopMediaStream(stream);
         return false;
       }
       streamRef.current = stream;
@@ -763,13 +535,13 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       track('camera_on', { ex: exRef.current });
       return true;
     } catch (err) {
-      if (acquired) acquired.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
+      stopMediaStream(acquired);
       streamRef.current = null;
       cameraOnRef.current = false;
       setCameraOn(false);
       setCamStatus('off');
       try { console.warn('Camera start failed:', (err as any)?.name, (err as any)?.message, { modelDone }); (window as any).__pbCamLastErr = { name: (err as any)?.name, message: (err as any)?.message, modelDone, ts: Date.now() }; } catch {}
-      const modelErr = !modelDone && !(err && (err as { name?: string }).name?.includes('Error') && ['NotAllowedError', 'SecurityError', 'NotFoundError', 'NotReadableError', 'OverconstrainedError'].includes((err as { name: string }).name));
+      const modelErr = isModelLoadError(err, modelDone);
       setCamError(modelErr
         ? trRef.current('auto.train.modelLoadError', undefined, 'Не удалось загрузить модель зрения Огурчика. Проверь интернет и нажми «Попробовать снова»')
         : camErrorText(err, trRef.current));
@@ -826,7 +598,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
   // Sync pending queue counter with local queue updates
   useEffect(() => {
-    const update = () => setPendingCount(getPendingWorkouts().length);
+    const update = () => { setPendingCount(getPendingWorkouts().length); setRejectedCount(getRejectedWorkouts().length); };
     const unsub = subscribePendingWorkouts(update);
     window.addEventListener('online', update);
     return () => { unsub(); window.removeEventListener('online', update); };
@@ -930,8 +702,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       setIsBotMatch(false);
       botScheduleRef.current = [];
       botRepIdxRef.current = 0;
-      ticketSessionIdRef.current = null;
-      ticketSessionPromiseRef.current = null;
+      abandonDuelMatchBinding();
     }
     resetLocalCounter();
     setDuelResult(null);
@@ -950,9 +721,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     connRef.current = null;
     peerRef.current = null;
     tempPeerRef.current = null;
+    abandonDuelMatchBinding();
     if (c) { try { c.close(); } catch { /* ignore */ } }
     if (p) { try { p.destroy(); } catch { /* ignore */ } }
-  }, []);
+  }, [abandonDuelMatchBinding]);
 
   const clearSearchClock = useCallback(() => {
     if (searchClockRef.current) { clearInterval(searchClockRef.current); searchClockRef.current = null; }
@@ -972,11 +744,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       peerRef.current = null;
     }
     if (!botMatchRef.current && roundPhaseRef.current === 'idle') {
-      ticketSessionIdRef.current = null;
-      ticketSessionPromiseRef.current = null;
+      abandonDuelMatchBinding();
     }
     setStatusText(trRef.current('auto.train.searchStopped', undefined, 'Поиск соперника остановлен'));
-  }, [clearSearchClock, destroyConnAndPeer]);
+  }, [abandonDuelMatchBinding, clearSearchClock, destroyConnAndPeer]);
 
   const spawnFoundBanner = useCallback(() => {
     setSearching(false);
@@ -1172,8 +943,9 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         peerRef.current = null;
         try { p.destroy(); } catch { /* ignore */ }
       }
+      abandonDuelMatchBinding();
     };
-  }, [mode, roomCode, isHost, peerNonce]);
+  }, [mode, roomCode, isHost, peerNonce, abandonDuelMatchBinding]);
 
   // Round timer & scoring tick driven by RAF
   roundTickRef.current = (nowPerf: number) => {
@@ -1188,6 +960,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         myRepsRef.current = 0;
         pushHud({ ...INITIAL_HUD, hintKey: 'ready' }, true);
         activeStartPerfRef.current = nowPerf;
+        lastOppScorePerfRef.current = nowPerf;
         lastTimeLeftRef.current = 60;
         setTimeLeft(60);
         setCountdownNum(null);
@@ -1246,9 +1019,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     }
   };
 
-  // Start 60s round (5s countdown). Host sends {t:'start', ex} first.
-  const it = useCallback((fromRemote = false) => {
+  // Start 60s round (5s countdown). Non-bot P2P binds a server match and waits for guest join before host countdown.
+  const it = useCallback((fromRemote = false, remoteMatchId?: string) => {
     if (roundPhaseRef.current === 'countdown' || roundPhaseRef.current === 'active') return;
+    if (hostWaitingBoundRef.current) return;
     const duelLike = modeRef.current === 'duel' || modeRef.current === 'ranked';
     const isBotRound = botMatchRef.current === true;
     const connOpen = Boolean(connRef.current?.open);
@@ -1262,54 +1036,166 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       pushToast(trRef.current('auto.train.enableCamBeforeRound', undefined, 'Включи камеру перед стартом раунда'), 'warn');
       return;
     }
-    if (!cameraOnRef.current && fromRemote) {
-      pushToast(trRef.current('auto.train.roundStartsEnableCam', undefined, 'Раунд стартует! Быстрее включи камеру'), 'warn');
-    }
-    if (modeRef.current === 'ranked' && !isBotRound && !ticketSessionPromiseRef.current) {
-      const sid = genUuid();
-      ticketSessionIdRef.current = sid;
-      ticketSessionPromiseRef.current = startDuelSession({ sessionId: sid, ex: exRef.current, isBot: false });
-    }
-    preRoundStatsRef.current = {
-      xp: Number(profileRef.current?.xp ?? 0),
-      coins: Number(profileRef.current?.coins ?? 0),
-      streak: Number(profileRef.current?.streakCurrent ?? 0),
+
+    const beginCountdown = (sendStart = true) => {
+      if (duelLike && !isBotRound && !isValidMatchId(duelMatchIdRef.current)) return;
+      preRoundStatsRef.current = {
+        xp: Number(profileRef.current?.xp ?? 0),
+        coins: Number(profileRef.current?.coins ?? 0),
+        streak: Number(profileRef.current?.streakCurrent ?? 0),
+      };
+      unlockAudio();
+      clearRoundTimers();
+      clearEloPoll();
+      setDuelResult(null);
+      setFinishOpen(false);
+      finishOpenRef.current = false;
+      engineRef.current?.reset(false);
+      prevEngineRepsRef.current = 0;
+      prevCurSetRef.current = 0;
+      milestonesRef.current = new Set();
+      myRepsRef.current = 0;
+      startedAtRef.current = null;
+      oppRepsRef.current = 0;
+      oppFinishedRef.current = false;
+      roundFinalizedRef.current = false;
+      duelSettledRef.current = false;
+      pollDuelNowRef.current = null;
+      roundWorkoutSentRef.current = false;
+      workoutClientIdRef.current = genUuid();
+      activeStartPerfRef.current = 0;
+      lastOppScorePerfRef.current = 0;
+      setOppReps(0);
+      setOppReady(false);
+      setMyReady(true);
+      setSurrenderConfirm(false);
+      pushHud({ ...INITIAL_HUD, hintKey: 'ready' }, true);
+      const now = performance.now();
+      roundStartPerfRef.current = now + 5000;
+      roundEndPerfRef.current = now + 65000;
+      lastCountdownSecRef.current = 5;
+      lastTimeLeftRef.current = 60;
+      setCountdownNum(5);
+      setTimeLeft(60);
+      setRoundPhaseBoth('countdown');
+      sendPeer({ t: 'n', n: 0 });
+      if (sendStart && duelLike && !isBotRound && isHostRoundRef.current && !fromRemote) {
+        sendPeer({ t: 'start', ex: exRef.current, mid: duelMatchIdRef.current });
+      }
+      if (!cameraOnRef.current && fromRemote) {
+        pushToast(trRef.current('auto.train.roundStartsEnableCam', undefined, 'Раунд стартует! Быстрее включи камеру'), 'warn');
+      }
+      playTone(640, 640, 0.07, 0.14);
+      speak('5');
     };
-    unlockAudio();
-    clearRoundTimers();
-    clearEloPoll();
-    setDuelResult(null);
-    setFinishOpen(false);
-    finishOpenRef.current = false;
-    engineRef.current?.reset(false);
-    prevEngineRepsRef.current = 0;
-    prevCurSetRef.current = 0;
-    milestonesRef.current = new Set();
-    myRepsRef.current = 0;
-    startedAtRef.current = null;
-    oppRepsRef.current = 0;
-    oppFinishedRef.current = false;
-    roundFinalizedRef.current = false;
-    roundWorkoutSentRef.current = false;
-    setOppReps(0);
-    setOppReady(false);
-    setMyReady(true);
-    setSurrenderConfirm(false);
-    setDuelResult(null);
-    pushHud({ ...INITIAL_HUD, hintKey: 'ready' }, true);
-    const now = performance.now();
-    roundStartPerfRef.current = now + 5000;
-    roundEndPerfRef.current = now + 65000;
-    lastCountdownSecRef.current = 5;
-    lastTimeLeftRef.current = 60;
-    setCountdownNum(5);
-    setTimeLeft(60);
-    setRoundPhaseBoth('countdown');
-    sendPeer({ t: 'n', n: 0 });
-    if (duelLike && isHostRoundRef.current) sendPeer({ t: 'start', ex: exRef.current });
-    playTone(640, 640, 0.07, 0.14);
-    speak('5');
-  }, [clearEloPoll, clearRoundTimers, pushHud, pushToast, sendPeer, setRoundPhaseBoth, speak, startDuelSession, unlockAudio]);
+    beginCountdownRef.current = (sendStart = true) => beginCountdown(sendStart);
+
+    if (duelLike && !isBotRound) {
+      if (roundStartInflightRef.current) return;
+      const stake = modeRef.current === 'ranked';
+      const isMatchCreator = isHostRoundRef.current;
+      let candidateMid: string;
+      if (isMatchCreator) {
+        candidateMid = genUuid();
+      } else {
+        if (!isValidMatchId(remoteMatchId)) {
+          setStatusText(trRef.current('common.networkError'));
+          pushToast(trRef.current('common.networkError'), 'warn');
+          return;
+        }
+        candidateMid = remoteMatchId;
+      }
+
+      if (autoStartTimerRef.current) { clearTimeout(autoStartTimerRef.current); autoStartTimerRef.current = null; }
+      const seq = ++roundStartSeqRef.current;
+      roundStartInflightRef.current = true;
+      duelMatchIdRef.current = candidateMid;
+      ticketSessionIdRef.current = null;
+      ticketSessionPromiseRef.current = null;
+      const candidateSessionId = isMatchCreator && stake ? genUuid() : null;
+      const trackedPromise = Promise.resolve().then(() => isMatchCreator
+        ? createDuelMatch({
+            ex: exRef.current,
+            matchId: candidateMid,
+            ...(candidateSessionId ? { sessionId: candidateSessionId } : {}),
+            stake,
+          })
+        : joinDuelMatch({ matchId: candidateMid, ex: exRef.current, stake }));
+      duelMatchPromiseRef.current = { key: `${isMatchCreator ? 'create' : 'join'}:${candidateMid}`, promise: trackedPromise };
+
+      void (async () => {
+        try {
+          const r = await trackedPromise;
+          if (unmountedRef.current || seq !== roundStartSeqRef.current) {
+            const orphanSid = r && typeof r.sessionId === 'string' && r.sessionId
+              ? r.sessionId
+              : candidateSessionId;
+            if (orphanSid) void refundDuelTicket(orphanSid);
+            return;
+          }
+          const readyToBind = isMatchCreator ? Boolean(r && r.ok) : isJoinStatusAcceptable(r);
+          if (!readyToBind) {
+            const refundSid = r && typeof r.sessionId === 'string' && r.sessionId
+              ? r.sessionId
+              : candidateSessionId;
+            if (!isMatchCreator && remoteMatchId) sendPeer({ t: 'join_failed', mid: candidateMid });
+            resetDuelMatchBinding();
+            if (refundSid) void refundDuelTicket(refundSid);
+            setRoundPhaseBoth('idle');
+            if (r?.error === 'no_duel_tickets') {
+              setShopOpen(true);
+              pushToast(trRef.current('tickets.noTicketsToast'), 'info');
+            } else {
+              pushToast(trRef.current('common.networkError'), 'warn');
+            }
+            setStatusText(trRef.current('common.networkError'));
+            return;
+          }
+          const boundMid = isValidMatchId(r.matchId) ? r.matchId : candidateMid;
+          duelMatchIdRef.current = boundMid;
+          ticketSessionIdRef.current = typeof r.sessionId === 'string' && r.sessionId ? r.sessionId : null;
+          ticketSessionPromiseRef.current = null;
+          matchBoundPerfRef.current = performance.now();
+          if (isMatchCreator) {
+            hostWaitingBoundRef.current = boundMid;
+            roundStartInflightRef.current = false;
+            setStatusText(trRef.current('auto.train.oppConfirmingMatch', undefined, 'Соперник подтверждает участие в матче…'));
+            sendPeer({ t: 'start', ex: exRef.current, mid: boundMid });
+            if (boundWaitTimerRef.current) clearTimeout(boundWaitTimerRef.current);
+            boundWaitTimerRef.current = setTimeout(() => {
+              boundWaitTimerRef.current = null;
+              if (unmountedRef.current || hostWaitingBoundRef.current !== boundMid || roundPhaseRef.current !== 'idle') return;
+              const hostSid = ticketSessionIdRef.current;
+              resetDuelMatchBinding();
+              if (hostSid) void refundDuelTicket(hostSid);
+              setRoundPhaseBoth('idle');
+              pushToast(trRef.current('common.networkError'), 'warn');
+              setStatusText(trRef.current('auto.train.oppConfirmTimeout', undefined, 'Соперник не подтвердил матч — билеты возвращены'));
+            }, 10_000);
+          } else {
+            sendPeer({ t: 'bound', mid: boundMid });
+            beginCountdown(false);
+          }
+        } catch {
+          if (!unmountedRef.current && seq === roundStartSeqRef.current) {
+            const refundSid = candidateSessionId;
+            if (!isMatchCreator && remoteMatchId) sendPeer({ t: 'join_failed', mid: candidateMid });
+            resetDuelMatchBinding();
+            if (refundSid) void refundDuelTicket(refundSid);
+            setRoundPhaseBoth('idle');
+            pushToast(trRef.current('common.networkError'), 'warn');
+            setStatusText(trRef.current('common.networkError'));
+          }
+        } finally {
+          if (duelMatchPromiseRef.current?.promise === trackedPromise) duelMatchPromiseRef.current = null;
+          if (seq === roundStartSeqRef.current) roundStartInflightRef.current = false;
+        }
+      })();
+      return;
+    }
+
+    beginCountdown(true);
+  }, [clearEloPoll, clearRoundTimers, createDuelMatch, joinDuelMatch, pushHud, pushToast, refundDuelTicket, resetDuelMatchBinding, sendPeer, setRoundPhaseBoth, speak, unlockAudio]);
   itRef.current = it;
 
   // Expose host start without sending duplicate start from guest auto actions
@@ -1341,7 +1227,9 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         ? tr('common.lose')
         : tr('auto.train.drawTitleBang', undefined, 'Ничья!');
     let subtitle = tr('auto.train.duelScore60s', { a: myScore, b: oppScore }, '{a} : {b} за 60 секунд');
-    if (opts?.reason === 'surrender_me') {
+    const isLocalSurrender = opts?.reason === 'surrender_me' || opts?.reason === 'surrender_me_offline';
+    const isPeerSurrender = opts?.reason === 'surrender_opp';
+    if (isLocalSurrender) {
       outcome = 'lose';
       title = tr('auto.train.surrenderMeTitle', undefined, 'Ты сдался');
       subtitle = tr('auto.train.surrenderMeSub', undefined, 'В следующий раз держи темп до конца — Огурчик верит в тебя!');
@@ -1356,9 +1244,15 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     const exNow = exRef.current;
     const quality = engineRef.current?.qualityPct ? engineRef.current.qualityPct() : 100;
     const bestSet = engineRef.current?.bestSet || myScore;
-    const endPerf = roundPhase === 'finished' ? Math.min(performance.now(), roundEndPerfRef.current) : performance.now();
+    const nowPerf = performance.now();
+    const endPerf = roundEndPerfRef.current ? Math.min(nowPerf, roundEndPerfRef.current) : nowPerf;
     const activeSec = activeStartPerfRef.current ? Math.max(0, (endPerf - activeStartPerfRef.current) / 1000) : 0;
-    const durationSec = Math.max(Math.round(activeSec), Math.ceil(myScore * 0.45), 3);
+    const rawDurationSec = Math.max(1, Math.round(activeSec));
+    const durationSec = isLocalSurrender
+      ? Math.min(300, rawDurationSec)
+      : Math.min(300, Math.max(40, rawDurationSec));
+    const roundToken = roundStartPerfRef.current;
+    const isCurrentRound = () => !unmountedRef.current && roundStartPerfRef.current === roundToken;
 
     setDuelResult({
       outcome, title, subtitle: opts?.reason === 'disconnect' ? subtitle : tr('auto.train.techPctSuffix', { sub: subtitle, q: quality }, '{sub} · техника {q}%'),
@@ -1370,116 +1264,148 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
     if (!roundWorkoutSentRef.current && myScore >= 1 && activeSec >= 5) {
       roundWorkoutSentRef.current = true;
+      const workoutClientId = workoutClientIdRef.current || (workoutClientIdRef.current = genUuid());
       recordWorkout({
         exercise: exNow, reps: myScore, bestSet,
-        durationSec, context: modeRef.current === 'ranked' ? 'ranked' : 'duel',
-      }).then(() => {}).catch(() => {});
+        durationSec: computeWorkoutDurationSec(exNow, myScore, activeSec * 1000), context: modeRef.current === 'ranked' ? 'ranked' : 'duel',
+        clientId: workoutClientId,
+      }, { silent: true }).then(() => {}).catch(() => {});
     }
 
     const roomKey = roomKeyRef.current || sanitizeRoomKey('goypadal-' + roomCode);
-    const isRankedNow = modeRef.current === 'ranked';
-    const sid = isRankedNow ? ticketSessionIdRef.current : null;
+    const sid = ticketSessionIdRef.current || null;
     const args = {
       room: roomKey, ex: exNow, myScore, oppScore, oppPid: oppPidRef.current || undefined,
-      sessionId: sid, settleTimeout: opts?.reason === 'disconnect' || opts?.reason === 'surrender_me',
+      sessionId: sid, matchId: duelMatchIdRef.current, durationSec,
+      surrender: isLocalSurrender,
+      settleTimeout: opts?.reason === 'disconnect',
     };
-    const applyServer = (r: any) => {
-      if (unmountedRef.current) return false;
-      if (r?.applied === true) {
-        clearEloPoll();
-        setDuelResult((prev) => prev ? {
-          ...prev,
+    const mergeServerScores = (prev: DuelResultState, r: any, confirmed: boolean): DuelResultState => {
+      const srvMy = typeof r?.myScore === 'number' && Number.isFinite(r.myScore) ? Math.max(0, Math.round(r.myScore)) : prev.myScore;
+      const rawOpp = r?.oppScore ?? r?.botScore;
+      const srvOpp = typeof rawOpp === 'number' && Number.isFinite(rawOpp) ? Math.max(0, Math.round(rawOpp)) : prev.oppScore;
+      const nextOutcome = isLocalSurrender
+        ? 'lose'
+        : r?.myResult === 'win' || r?.myResult === 'lose' || r?.myResult === 'draw'
+          ? r.myResult
+          : srvMy > srvOpp ? 'win' : srvMy < srvOpp ? 'lose' : 'draw';
+      const nextTitle = isLocalSurrender
+        ? prev.title
+        : nextOutcome === 'win'
+          ? tr('auto.train.winTitleEmoji', undefined, 'Победа! 💪')
+          : nextOutcome === 'lose' ? tr('common.lose') : tr('auto.train.drawTitleBang', undefined, 'Ничья!');
+      return {
+        ...prev,
+        myScore: srvMy, oppScore: srvOpp, outcome: nextOutcome, title: nextTitle,
+        ...(confirmed ? {
           confirmed: true, eloPending: false, eloFailed: false,
           delta: Number(r.delta) || 0,
           newElo: Number(r.newElo) || undefined,
           ticketsLeft: typeof r.duelTickets === 'number' ? r.duelTickets : prev.ticketsLeft,
           ticketsDelta: typeof r.ticketsDelta === 'number' ? r.ticketsDelta : prev.ticketsDelta,
-        } : prev);
+        } : {}),
+      };
+    };
+    const applyServer = (r: any) => {
+      if (!isCurrentRound() || duelSettledRef.current) return true;
+      if (r?.applied === true) {
+        duelSettledRef.current = true;
+        pollDuelNowRef.current = null;
+        clearEloPoll();
+        setDuelResult((prev) => prev ? mergeServerScores(prev, r, true) : prev);
         return true;
       }
-      if (r?.disputed) {
+      if (r?.disputed || r?.cancelled === true) {
+        duelSettledRef.current = true;
+        pollDuelNowRef.current = null;
         clearEloPoll();
-        setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+        setDuelResult((prev) => prev ? {
+          ...prev,
+          eloPending: false, eloFailed: true, confirmed: false,
+          ticketsLeft: typeof r.duelTickets === 'number' ? r.duelTickets : prev.ticketsLeft,
+          ticketsDelta: typeof r.ticketsDelta === 'number' ? r.ticketsDelta : prev.ticketsDelta,
+        } : prev);
         return true;
       }
       return false;
     };
 
     if (wasBot) {
-      const isSurrender = Boolean(opts?.reason?.startsWith('surrender') && opts?.reason !== 'surrender_opp');
+      const failBotReport = () => {
+        if (!isCurrentRound() || duelSettledRef.current) return;
+        duelSettledRef.current = true;
+        setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+      };
       const botArgs = {
         sessionId: ticketSessionIdRef.current || '',
-        ex: exNow, myScore, botScore: oppScore, durationSec, surrender: isSurrender,
+        ex: exNow, myScore, botScore: oppScore, durationSec, surrender: isLocalSurrender,
       };
       reportBotDuel(botArgs).then((r: any) => {
         if (applyServer(r)) return;
-        setTimeout(() => {
-          if (unmountedRef.current) return;
+        eloPollRef.current = setTimeout(() => {
+          eloPollRef.current = null;
+          if (!isCurrentRound() || duelSettledRef.current) return;
           reportBotDuel(botArgs).then((r2: any) => {
-            if (!applyServer(r2) && !unmountedRef.current) {
-              setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
-            }
-          }).catch(() => {
-            if (!unmountedRef.current) setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
-          });
+            if (applyServer(r2)) return;
+            failBotReport();
+          }).catch(failBotReport);
         }, 1600);
-      }).catch(() => {
-        if (!unmountedRef.current) setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
-      });
+      }).catch(failBotReport);
       return;
     }
 
+    let refundRequested = false;
     const failWithRefund = () => {
-      if (unmountedRef.current) return;
+      if (!isCurrentRound() || duelSettledRef.current) return;
+      duelSettledRef.current = true;
+      pollDuelNowRef.current = null;
+      clearEloPoll();
       setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
-      if (sid) {
+      if (sid && !refundRequested) {
+        refundRequested = true;
         void refundDuelTicket(sid).then((rr: any) => {
-          if (rr && typeof rr.duelTickets === 'number' && !unmountedRef.current) {
+          if (rr && typeof rr.duelTickets === 'number' && isCurrentRound()) {
             setDuelResult((prev) => prev ? { ...prev, ticketsLeft: rr.duelTickets } : prev);
           }
         });
       }
     };
 
-    reportDuel({ ...args, submit: true }).then((r) => {
-      if (applyServer(r)) return;
-      if (r && (r.waiting || (!r.error && r.applied === false))) {
-        let tries = 0;
-        clearEloPoll();
-        const delays = [2200, 4200, 6500];
-        const scheduleNext = (delay: number) => {
-          eloPollRef.current = setTimeout(runCheck, delay);
-        };
-        const runCheck = () => {
-          if (unmountedRef.current) return;
-          if (typeof document !== 'undefined' && document.hidden) {
-            scheduleNext(2000);
-            return;
-          }
-          reportDuel({ ...args, submit: false }).then((pr) => {
-            if (applyServer(pr)) return;
-            tries++;
-            if (tries >= delays.length) {
-              clearEloPoll();
-              failWithRefund();
-              return;
-            }
-            scheduleNext(delays[tries] - delays[tries - 1]);
-          }).catch(() => {
-            tries++;
-            if (tries >= delays.length) {
-              clearEloPoll();
-              failWithRefund();
-            } else scheduleNext(3000);
-          });
-        };
-        scheduleNext(delays[0]);
-      } else {
-        failWithRefund();
+    const submitOnPoll = !isPeerSurrender;
+    const pollBasePerf = matchBoundPerfRef.current || roundStartPerfRef.current;
+    const pollDeadlinePerf = pollBasePerf + 80_000;
+    let pollInFlight = false;
+    const scheduleNext = (delay: number) => {
+      if (!isCurrentRound() || duelSettledRef.current) return;
+      if (eloPollRef.current) clearTimeout(eloPollRef.current);
+      eloPollRef.current = setTimeout(() => {
+        eloPollRef.current = null;
+        void runCheck();
+      }, delay);
+    };
+    const runCheck = async (): Promise<void> => {
+      if (pollInFlight || duelSettledRef.current || !isCurrentRound()) return;
+      if (eloPollRef.current) { clearTimeout(eloPollRef.current); eloPollRef.current = null; }
+      if (performance.now() >= pollDeadlinePerf) { failWithRefund(); return; }
+      pollInFlight = true;
+      try {
+        const r: any = await reportDuel({ ...args, myScore, oppScore: oppRepsRef.current, submit: submitOnPoll });
+        if (applyServer(r)) return;
+        if (r && r.error && r.error !== 'network' && r.error !== 'timeout') {
+          failWithRefund();
+          return;
+        }
+      } catch {
+        // transient network failure — retry until deadline
+      } finally {
+        pollInFlight = false;
       }
-    }).catch(() => {
-      failWithRefund();
-    });
+      if (!isCurrentRound() || duelSettledRef.current) return;
+      if (performance.now() >= pollDeadlinePerf) { failWithRefund(); return; }
+      scheduleNext(2500);
+    };
+    pollDuelNowRef.current = () => { void runCheck(); };
+    void runCheck();
   };
 
   handleDataRef.current = (raw: unknown, conn: DataConnection) => {
@@ -1500,11 +1426,18 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         break;
       }
       case 'n': {
-        if (roundFinalizedRef.current || roundPhaseRef.current === 'finished') break;
-        const n = Math.max(0, Number(e.n) | 0);
-        if (n <= oppRepsRef.current) break;
-        oppRepsRef.current = n;
-        setOppReps(n);
+        if (roundFinalizedRef.current || roundPhaseRef.current !== 'active') break;
+        const boundMid = duelMatchIdRef.current;
+        if (!matchesDuelMid(e.mid, boundMid, modeRef.current === 'ranked' && boundMid !== null)) break;
+        const nowPerf = performance.now();
+        const endPerf = roundEndPerfRef.current ? Math.min(nowPerf, roundEndPerfRef.current) : nowPerf;
+        const elapsedSec = activeStartPerfRef.current ? Math.max(0, (endPerf - activeStartPerfRef.current) / 1000) : 0;
+        if (!isPlausibleP2PScore(e.n, elapsedSec)) break;
+        if (!isPlausibleScoreDelta(oppRepsRef.current, e.n, Math.max(0, nowPerf - (lastOppScorePerfRef.current || activeStartPerfRef.current)))) break;
+        if (e.n <= oppRepsRef.current) break;
+        oppRepsRef.current = e.n;
+        lastOppScorePerfRef.current = nowPerf;
+        setOppReps(e.n);
         break;
       }
       case 'ready': {
@@ -1513,35 +1446,81 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       }
       case 'start': {
         if (roundPhaseRef.current === 'countdown' || roundPhaseRef.current === 'active') break;
-        if (isExercise(e.ex)) {
-          if (isExercise(e.ex) && e.ex !== exRef.current) {
-            engineRef.current?.setExercise(e.ex);
-            setEx(e.ex);
-            exRef.current = e.ex;
-          }
+        if (roundStartInflightRef.current) break;
+        if (!isValidMatchId(e.mid)) {
+          if (modeRef.current === 'ranked') setStatusText(tr('common.networkError'));
+          break;
+        }
+        if (duelMatchIdRef.current === e.mid && roundFinalizedRef.current) break;
+        if (isExercise(e.ex) && e.ex !== exRef.current) {
+          engineRef.current?.setExercise(e.ex);
+          setEx(e.ex);
+          exRef.current = e.ex;
         }
         searchingRef.current = false;
         setSearching(false);
         clearSearchClock();
         setDuelResult(null);
-        itRef.current(true);
+        itRef.current(true, e.mid);
+        break;
+      }
+      case 'bound': {
+        if (!isValidMatchId(e.mid)) break;
+        if (!isHostRoundRef.current || hostWaitingBoundRef.current !== e.mid) break;
+        if (roundPhaseRef.current !== 'idle' || duelMatchIdRef.current !== e.mid) break;
+        if (boundWaitTimerRef.current) { clearTimeout(boundWaitTimerRef.current); boundWaitTimerRef.current = null; }
+        hostWaitingBoundRef.current = null;
+        beginCountdownRef.current(false);
+        break;
+      }
+      case 'join_failed': {
+        if (!isValidMatchId(e.mid)) break;
+        if (!isHostRoundRef.current || hostWaitingBoundRef.current !== e.mid) break;
+        if (roundPhaseRef.current !== 'idle') break;
+        const sid = ticketSessionIdRef.current;
+        resetDuelMatchBinding();
+        if (sid) void refundDuelTicket(sid);
+        setRoundPhaseBoth('idle');
+        pushToast(tr('common.networkError'), 'warn');
+        setStatusText(tr('common.networkError'));
         break;
       }
       case 'final': {
-        const n = Math.max(oppRepsRef.current, Math.max(0, Number(e.n) | 0));
-        oppRepsRef.current = n;
+        if (roundFinalizedRef.current && duelSettledRef.current) break;
+        if (roundPhaseRef.current !== 'active' && roundPhaseRef.current !== 'finished') break;
+        const boundMid = duelMatchIdRef.current;
+        if (!matchesDuelMid(e.mid, boundMid, modeRef.current === 'ranked' && boundMid !== null)) break;
+        const nowPerf = performance.now();
+        const endPerf = roundEndPerfRef.current ? Math.min(nowPerf, roundEndPerfRef.current) : nowPerf;
+        const elapsedSec = activeStartPerfRef.current ? Math.max(0, (endPerf - activeStartPerfRef.current) / 1000) : 0;
+        if (!isPlausibleP2PScore(e.n, elapsedSec)) break;
+        if (e.n >= oppRepsRef.current) {
+          if (!isPlausibleScoreDelta(oppRepsRef.current, e.n, Math.max(0, nowPerf - (lastOppScorePerfRef.current || activeStartPerfRef.current)))) break;
+          oppRepsRef.current = e.n;
+          lastOppScorePerfRef.current = nowPerf;
+          setOppReps(e.n);
+        }
         oppFinishedRef.current = true;
-        setOppReps(n);
-        if ((roundPhaseRef.current === 'finished') && !roundFinalizedRef.current) {
+        if (roundFinalizedRef.current) {
+          if (!duelSettledRef.current) pollDuelNowRef.current?.();
+        } else if (roundPhaseRef.current === 'finished') {
           finalizeRoundRef.current({ reason: 'time' });
         }
         break;
       }
       case 'surrender': {
-        if (Number.isFinite(e.n)) {
-          const n = Math.max(oppRepsRef.current, Math.max(0, Number(e.n) | 0));
-          oppRepsRef.current = n;
-          setOppReps(n);
+        const boundMid = duelMatchIdRef.current;
+        if (!matchesDuelMid(e.mid, boundMid, modeRef.current === 'ranked' && boundMid !== null)) break;
+        if (roundPhaseRef.current === 'active' && activeStartPerfRef.current && e.n !== undefined) {
+          const nowPerf = performance.now();
+          const endPerf = roundEndPerfRef.current ? Math.min(nowPerf, roundEndPerfRef.current) : nowPerf;
+          const elapsedSec = Math.max(0, (endPerf - activeStartPerfRef.current) / 1000);
+          if (isPlausibleP2PScore(e.n, elapsedSec) && e.n > oppRepsRef.current
+              && isPlausibleScoreDelta(oppRepsRef.current, e.n, Math.max(0, nowPerf - (lastOppScorePerfRef.current || activeStartPerfRef.current)))) {
+            oppRepsRef.current = e.n;
+            lastOppScorePerfRef.current = nowPerf;
+            setOppReps(e.n);
+          }
         }
         if (roundPhaseRef.current === 'countdown' || roundPhaseRef.current === 'active') {
           setRoundPhaseBoth('finished');
@@ -1598,7 +1577,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const startBotMatch = useCallback(async () => {
     if (botMatchRef.current || botStartInflightRef.current || unmountedRef.current) return;
     if (modeRef.current !== 'ranked') return;
-    if ((profileRef.current?.duelTickets ?? 0) <= 0 && !dailyDuelRef.current) {
+    const hasReusableAttempt = Boolean(selectReusableBotSession(
+      botStartAttemptRef.current || readStoredBotStartAttempt(), exRef.current, dailyDuelRef.current, Date.now(),
+    ));
+    if (!hasReusableAttempt && (profileRef.current?.duelTickets ?? 0) <= 0 && !dailyDuelRef.current) {
       cancelSearch();
       setShopOpen(true);
       pushToast(trRef.current('tickets.noTicketsToast'), 'info');
@@ -1616,18 +1598,39 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       setSearching(false);
       setConnState('idle');
 
-      const botElo = computeBotElo(myEloRef.current, profileRef.current?.level ?? 1);
-      botScheduleRef.current = buildBotSchedule(exRef.current, botElo, profileRef.current?.level ?? 1);
+      const botEloHint = myEloRef.current;
+      botScheduleRef.current = [];
       botRepIdxRef.current = 0;
-      const sessionId = genUuid();
-
+      const exNow = exRef.current;
       const useDailyBot = dailyDuelRef.current;
+      const nowMs = Date.now();
+      const savedAttempt = botStartAttemptRef.current || readStoredBotStartAttempt();
+      const reusable = selectReusableBotSession(savedAttempt, exNow, useDailyBot, nowMs);
+      const sessionId = reusable ? reusable.sessionId : genUuid();
+      const attempt: BotStartAttempt = {
+        sessionId, ex: exNow, daily: useDailyBot, savedAt: reusable ? reusable.savedAt : nowMs,
+      };
+      botStartAttemptRef.current = attempt;
+      writeStoredBotStartAttempt(attempt);
+      const clearBotAttempt = () => {
+        botStartAttemptRef.current = null;
+        writeStoredBotStartAttempt(null);
+      };
+
       dailyFreeBotRef.current = false;
-      const r: any = useDailyBot
-        ? await startDailyBotSession({ sessionId, ex: exRef.current, botElo })
-        : await startDuelSession({ sessionId, ex: exRef.current, isBot: true, botElo });
+      let r: any;
+      try {
+        r = useDailyBot
+          ? await startDailyBotSession({ sessionId, ex: exNow, botElo: botEloHint })
+          : await startDuelSession({ sessionId, ex: exNow, isBot: true, botElo: botEloHint });
+      } catch {
+        r = { ok: false, error: 'network' };
+      }
       if (unmountedRef.current) return;
       if (!r || !r.ok) {
+        if (!isTransientBotStartFailure(r)) clearBotAttempt();
+        ticketSessionIdRef.current = null;
+        ticketSessionPromiseRef.current = null;
         if (r?.error === 'daily_bot_limit') {
           pushToast(trRef.current('train.botLimitToast'), 'warn');
           setRoundPhaseBoth('idle');
@@ -1642,9 +1645,29 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         setRoundPhaseBoth('idle');
         return;
       }
+
+      const serverSchedule = sanitizeBotSchedule(r.schedule);
+      if (!serverSchedule) {
+        clearBotAttempt();
+        const failedSid = typeof r.sessionId === 'string' && r.sessionId ? r.sessionId : sessionId;
+        if (!useDailyBot) void refundDuelTicket(failedSid);
+        botMatchRef.current = false;
+        setIsBotMatch(false);
+        dailyFreeBotRef.current = false;
+        botScheduleRef.current = [];
+        botRepIdxRef.current = 0;
+        ticketSessionIdRef.current = null;
+        ticketSessionPromiseRef.current = null;
+        pushToast(trRef.current('common.networkError'), 'warn');
+        setStatusText(trRef.current('common.networkError'));
+        setRoundPhaseBoth('idle');
+        return;
+      }
+      botScheduleRef.current = serverSchedule;
       if (useDailyBot) dailyFreeBotRef.current = true;
 
       ticketSessionIdRef.current = r.sessionId || sessionId;
+      clearBotAttempt();
       ticketSessionPromiseRef.current = null;
       botMatchRef.current = true;
       setIsBotMatch(true);
@@ -1654,7 +1677,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       oppFinishedRef.current = false;
       setOppReps(0);
       setOppReady(true);
-      setOppElo(botElo);
+      setOppElo(Number(r.botElo) || botEloHint);
       const botName = trRef.current('tickets.botName', undefined, 'Бот Огурчик');
       setOppName(botName);
       setOppAvatar(null);
@@ -1676,7 +1699,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     } finally {
       botStartInflightRef.current = false;
     }
-  }, [cancelSearch, clearSearchClock, destroyConnAndPeer, pushToast, resetLocalCounter, setRoundPhaseBoth, startCamera, startDuelSession, startDailyBotSession]);
+  }, [cancelSearch, clearSearchClock, destroyConnAndPeer, pushToast, refundDuelTicket, resetLocalCounter, setRoundPhaseBoth, startCamera, startDuelSession, startDailyBotSession]);
   startBotMatchRef.current = startBotMatch;
 
   // Ranked matchmaking: probe buckets -> queue host -> expand ELO spread
@@ -1887,8 +1910,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setIsBotMatch(false);
     botScheduleRef.current = [];
     botRepIdxRef.current = 0;
-    ticketSessionIdRef.current = null;
-    ticketSessionPromiseRef.current = null;
+    abandonDuelMatchBinding();
+    workoutClientIdRef.current = null;
     setRoundPhaseBoth('idle');
     resetLocalCounter();
   };
@@ -1908,6 +1931,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setSendingPending(true);
     try {
       await flushPendingWorkouts(recordWorkout as any, { silent: true });
+      setRejectedCount(getRejectedWorkouts().length);
       const remainingList = getPendingWorkouts();
       setPendingCount(remainingList.length);
       const stillPendingCurrent = remainingList.some((p) => p.key === finishKeyRef.current);
@@ -1936,8 +1960,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     const bestSet = Number(eng?.bestSet ?? hud.bestSet) || 0;
     const quality = eng?.qualityPct ? eng.qualityPct() : hud.qualityPct;
     const startMs = startedAtRef.current || Date.now();
-    const durationSec = Math.max(Math.round((Date.now() - startMs) / 1000), Math.ceil(myReps * 0.45), 3);
-    const key = finishKeyRef.current || `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const durationSec = computeWorkoutDurationSec(ex, myReps, Date.now() - startMs);
+    const key = finishKeyRef.current || genUuid();
     finishKeyRef.current = key;
     const context = mode === 'challenge' ? 'challenge' : mode === 'daily' ? 'daily' : 'free';
     const challengeCode = mode === 'challenge' ? chCode : undefined;
@@ -1955,24 +1979,23 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
     setFinishing(true);
     try {
-      const payload = { exercise: ex, reps: myReps, bestSet, durationSec, context, challengeCode };
-      const res = await (recordWorkout as any)(payload, { silent: true });
-      if (res && res.ok) {
-        setWorkoutResult(res as WorkoutResult);
+      const outcome = await saveWorkoutWithFallback(
+        { key, exercise: ex, reps: myReps, bestSet, durationSec, context, challengeCode },
+        (args, opts) => recordWorkout(args as any, opts),
+      );
+      if (outcome.status === 'ok') {
+        if (outcome.result) setWorkoutResult(outcome.result as WorkoutResult);
         setSummary((s) => (s ? { ...s, offline: false } : s));
-        removePendingWorkout(key);
+      } else if (outcome.status === 'rejected') {
+        setWorkoutResult(null);
+        setSummary((s) => (s ? { ...s, offline: false } : s));
       } else {
-        enqueuePendingWorkout({ key, exercise: ex, reps: myReps, bestSet, durationSec, context, challengeCode });
         setWorkoutResult(null);
         setSummary((s) => (s ? { ...s, offline: true } : s));
       }
-    } catch {
-      enqueuePendingWorkout({
-        key, exercise: ex, reps: myReps, bestSet, durationSec, context, challengeCode,
-      });
-      setSummary((s) => (s ? { ...s, offline: true } : s));
     } finally {
       setPendingCount(getPendingWorkouts().length);
+      setRejectedCount(getRejectedWorkouts().length);
       setFinishing(false);
     }
   };
@@ -2009,10 +2032,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       searchCancelRef.current = true;
       loopRunningRef.current = false;
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
-        streamRef.current = null;
-      }
+      stopMediaStream(streamRef.current);
+      streamRef.current = null;
       if (connRef.current) { try { connRef.current.close(); } catch { /* ignore */ } connRef.current = null; }
       if (peerRef.current) { try { peerRef.current.destroy(); } catch { /* ignore */ } peerRef.current = null; }
       if (tempPeerRef.current) { try { tempPeerRef.current.destroy(); } catch { /* ignore */ } tempPeerRef.current = null; }
@@ -2021,6 +2042,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       if (backTimerRef.current) clearTimeout(backTimerRef.current);
       if (eloPollRef.current) clearInterval(eloPollRef.current);
       if (autoStartTimerRef.current) clearTimeout(autoStartTimerRef.current);
+      if (boundWaitTimerRef.current) clearTimeout(boundWaitTimerRef.current);
+      if (hostWaitingBoundRef.current && ticketSessionIdRef.current) {
+        void refundDuelTicket(ticketSessionIdRef.current);
+      }
       if (searchClockRef.current) clearInterval(searchClockRef.current);
       emojiTimersRef.current.forEach((id) => clearTimeout(id));
       emojiTimersRef.current.clear();
@@ -2170,6 +2195,13 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           <button className="btn btn-dark btn-sm" disabled={sendingPending} onClick={() => void syncPendingNow(true)}>
             {sendingPending ? tr('train.sendingNow') : tr('train.send')}
           </button>
+        </div>
+      )}
+
+      {rejectedCount > 0 && (
+        <div className="card mb8" style={{ padding: '8px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, background: 'rgba(248,113,113,.08)', borderColor: 'rgba(248,113,113,.3)' }}>
+          <span className="small" style={{ color: '#fca5a5' }}>{tr('train.rejectedBanner', { n: rejectedCount })}</span>
+          <button className="btn btn-dark btn-sm" onClick={() => { clearRejectedWorkouts(); setRejectedCount(0); }}>{tr('common.close')}</button>
         </div>
       )}
 
@@ -2706,336 +2738,73 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
       {/* Free / daily / challenge result modal */}
       {finishOpen && summary && (
-        <ModalShell>
-          <div style={{ paddingTop: 64, marginBottom: 2 }}>
-            <Mascot size={110} mood={finalMascot.mood} line={finalMascot.line} />
-          </div>
-          <h2 className="h1 mt8">
-            {summary.reps === 0 ? tr('train.resultZero') : mode === 'challenge' ? (summary.reps > targetReps ? tr('auto.train.challengeWinTitle', undefined, 'Победа в вызове!') : summary.reps === targetReps ? tr('auto.train.challengeDrawTitle', undefined, 'Ничья в вызове!') : tr('auto.train.challengeLostTitle', undefined, 'Вызов не покорился')) : tr('train.resultTitle')}
-          </h2>
-
-          {summary.reps === 0 ? (
-            <>
-              <p className="small muted mt12" style={{ fontSize: 14 }}>{tr('train.zeroTip')}</p>
-              <button className="btn btn-primary btn-block mt16" onClick={startAnotherSet}>{tr('train.tryAgain')}</button>
-              <button className="btn btn-dark btn-block mt8" onClick={() => go('/')}>{tr('train.toHome')}</button>
-            </>
-          ) : (
-            <>
-              <div className="grid2 mt12" style={{ gap: 8 }}>
-                <StatTile label={tr('train.statReps')} value={String(summary.reps)} accent="#4ade80" />
-                <StatTile label={tr('train.statBestSet')} value={String(summary.bestSet)} accent="#7dd3fc" />
-                <StatTile label={tr('train.statTime')} value={`${summary.durationSec} ${tr('common.sec')}`} />
-                <StatTile label={tr('train.statQuality')} value={`${summary.qualityPct}%`} accent="#fcd34d" />
-              </div>
-
-              <div className="row center mt12" style={{ justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
-                {(workoutResult?.xpGained ?? 0) > 0 && <span className="chip chip-green">+{workoutResult?.xpGained} XP</span>}
-                {(workoutResult?.coinsGained ?? 0) > 0 && <span className="chip chip-gold">+{workoutResult?.coinsGained} {tr('auto.train.coinsWord', undefined, 'монет')}</span>}
-                {finishing && <span className="chip chip-blue">{tr('train.savingOnServer')}</span>}
-                {manualSyncOk && !summary.offline && !workoutResult && <span className="chip chip-green">{tr('train.sentOk')}</span>}
-                {!summary.offline && !finishing && workoutResult && !workoutResult.xpGained && (
-                  <span className="chip chip-green">{tr('auto.train.savedOnServer', undefined, 'Записано на сервере ✓')}</span>
-                )}
-              </div>
-
-              {summary.offline && (
-                <div className="card mt12" style={{ padding: 13, textAlign: 'left', background: 'rgba(34,197,94,.10)', borderColor: 'rgba(74,222,128,.38)' }}>
-                  <div className="small" style={{ color: '#bbf7d0', lineHeight: 1.4, fontSize: 12.5 }}>
-                    {tr('train.offlineQueueMsg')}
-                  </div>
-                  <button
-                    className="btn btn-primary btn-block mt12"
-                    disabled={sendingPending}
-                    onClick={() => void syncPendingNow(true)}
-                  >
-                    {sendingPending ? tr('train.sendingNow') : tr('train.sendNow')}
-                  </button>
-                </div>
-              )}
-
-              {(workoutResult || mainQuest) && (
-                <div className="card mt12" style={{ textAlign: 'left', padding: 14, background: 'rgba(255,255,255,.03)' }}>
-                  <div className="row between small">
-                    <span className="bold">{tr('train.streakDaysLabel', { n: workoutResult?.profile?.streakCurrent ?? profile?.streakCurrent ?? 0 })}</span>
-                    {workoutResult?.streakToday && <span className="chip chip-green">{tr('train.streakSaved')}</span>}
-                  </div>
-                  {mainQuest && (
-                    <div className="mt12">
-                      <div className="row between small muted"><span>{tr('train.dailyGoalLabel')}</span><span>{modalGoalProgress} / {mainQuest.target}</span></div>
-                      <div className="bar bar-gold mt8"><i style={{ width: `${Math.min(100, (modalGoalProgress / Math.max(1, mainQuest.target)) * 100)}%` }} /></div>
-                    </div>
-                  )}
-                  {mainQuest && mainQuest.completed && !mainQuest.claimed && !rewardClaimed && (
-                    <button
-                      className="btn btn-gold btn-block mt12"
-                      style={{ fontSize: 15, padding: '13px 16px', boxShadow: '0 0 24px rgba(251,191,36,.28)' }}
-                      disabled={claimingReward}
-                      onClick={async () => { setClaimingReward(true); const ok = await claimQuest('main'); setClaimingReward(false); if (ok) setRewardClaimed(true); }}
-                    >
-                      {claimingReward ? tr('home.claiming') : tr('auto.train.claimRewardCoins', { xp: mainQuest.xpReward, coins: mainQuest.coinReward }, 'Забрать награду +{xp} XP +{coins} монет')}
-                    </button>
-                  )}
-                  {((mainQuest?.completed && mainQuest?.claimed) || rewardClaimed) && (
-                    <div className="mt12"><span className="chip chip-green">{tr('train.rewardReceived')}</span></div>
-                  )}
-                </div>
-              )}
-
-              {mode === 'challenge' && (
-                <div className="card mt12" style={{ padding: 14, background: summary.reps > targetReps ? 'rgba(34,197,94,.12)' : 'rgba(251,191,36,.08)' }}>
-                  <div className="bold" style={{ fontSize: 16 }}>{tr('auto.train.challengeScoreLine', { my: summary.reps, name: challenge?.creatorName || tr('auto.train.friendFallback', undefined, 'друга'), target: targetReps }, 'Ты: {my} · Результат {name}: {target}')}</div>
-                  {summary.reps > targetReps ? (
-                    <div className="small mt8" style={{ color: '#86efac' }}>{tr('auto.train.challengeWinReward', undefined, 'Победа в вызове! +60 монет и +50 XP (начисляются на сервере)')}</div>
-                  ) : summary.reps === targetReps ? (
-                    <div className="small mt8" style={{ color: '#fde68a' }}>{tr('auto.train.challengeDrawHint', undefined, 'Ничья! Чтобы победить, нужно хотя бы одно повторение больше.')}</div>
-                  ) : (
-                    <div className="small mt8" style={{ color: '#fca5a5' }}>{tr('auto.train.challengeMissingReps', { n: targetReps - summary.reps }, 'До рекорда не хватило {n} повторений')}</div>
-                  )}
-                </div>
-              )}
-
-              {mode !== 'challenge' && workoutResult?.workoutId && (
-                <div className="card mt12" style={{ textAlign: 'left', padding: 14, borderColor: 'rgba(74,222,128,.45)', background: 'rgba(34,197,94,.08)' }}>
-                  {!createdChallenge ? (
-                    <button
-                      className="btn btn-primary btn-block"
-                      disabled={creatingChallenge}
-                      onClick={async () => {
-                        if (!workoutResult.workoutId) return;
-                        setCreatingChallenge(true);
-                        const chal = await createChallenge(workoutResult.workoutId);
-                        setCreatingChallenge(false);
-                        if (chal) setCreatedChallenge(chal);
-                      }}
-                    >
-                      {creatingChallenge ? tr('auto.train.creatingChallenge', undefined, 'Создаём вызов…') : `${tr('auto.train.challengeFriendWithResult', undefined, 'Бросить вызов другу с этим результатом')} (${summary.reps})`}
-                    </button>
-                  ) : (
-                    <>
-                      <div className="row mt8" style={{ gap: 8 }}>
-                        <button
-                          className="btn btn-primary"
-                          style={{ flex: 2 }}
-                          onClick={() => {
-                            const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}&mode=fullscreen`;
-                            shareUrl(link, tr('auto.train.shareChallengeText', { n: summary.reps, ex: exNameOf(ex, true).toLowerCase() }, 'Я сделал {n} {ex} с камерой в Pushup Battle! Сможешь больше? Проверь на камере!'));
-                          }}
-                        >{tr('auto.train.sendToTelegram', undefined, 'Отправить в Telegram')}</button>
-                        <button
-                          className="btn btn-outline"
-                          style={{ flex: 1 }}
-                          onClick={async () => {
-                            const link = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=${createdChallenge.code}&mode=fullscreen`;
-                            const ok = await copyText(link);
-                            if (ok) { setCopied(true); setTimeout(() => setCopied(false), 2200); }
-                          }}
-                        >{copied ? tr('common.copied') : tr('common.copy')}</button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-
-              <details className="mt12" style={{ textAlign: 'left' }} open={search.cal === '1' ? true : undefined}>
-                <summary style={{ cursor: 'pointer', textAlign: 'center', fontSize: 12.5, color: '#94a3b8', fontWeight: 700, padding: '6px 0' }}>
-                  {tr('train.detailsShareCal')}
-                </summary>
-                <div className="col mt8" style={{ gap: 10 }}>
-
-                  <div className="card" style={{ padding: 14, borderColor: 'rgba(56,189,248,.4)' }}>
-                    {calDone ? (
-                      <div className="bold small center" style={{ color: '#4ade80', textAlign: 'center' }}>{tr('auto.train.goalsCalibratedOk', undefined, 'Готово! Цели подстроены под тебя ✓')}</div>
-                    ) : (
-                      <button
-                        className="btn btn-secondary btn-block"
-                        disabled={calSaving}
-                        onClick={async () => {
-                          const base = summary.bestSet || summary.reps;
-                          setCalSaving(true);
-                          const p = profile?.baselines;
-                          const ok = await calibrate(
-                            ex === 'push' ? base : (p?.push || 10),
-                            ex === 'squat' ? base : (p?.squat || 10),
-                            ex === 'situp' ? base : (p?.situp || 10),
-                          );
-                          setCalSaving(false);
-                          if (ok) setCalDone(true);
-                        }}
-                      >{calSaving ? tr('auto.train.calibrating', undefined, 'Настраиваем…') : tr('train.calBaseBtn', { n: summary.bestSet })}</button>
-                    )}
-                  </div>
-                </div>
-              </details>
-
-              <div className="col mt16" style={{ gap: 8 }}>
-                <button className="btn btn-primary btn-block" onClick={startAnotherSet}>{tr('train.anotherSet')}</button>
-                <button className="btn btn-dark btn-block" onClick={() => go('/')}>{tr('train.toHome')}</button>
-              </div>
-            </>
-          )}
-        </ModalShell>
+        <WorkoutResultModal
+          tr={tr}
+          summary={summary}
+          mode={mode}
+          ex={ex}
+          profile={profile}
+          workoutResult={workoutResult}
+          finishing={finishing}
+          manualSyncOk={manualSyncOk}
+          sendingPending={sendingPending}
+          mainQuest={mainQuest}
+          modalGoalProgress={modalGoalProgress}
+          rewardClaimed={rewardClaimed}
+          setRewardClaimed={setRewardClaimed}
+          claimingReward={claimingReward}
+          setClaimingReward={setClaimingReward}
+          claimQuest={claimQuest}
+          challenge={challenge}
+          targetReps={targetReps}
+          createdChallenge={createdChallenge}
+          creatingChallenge={creatingChallenge}
+          setCreatedChallenge={setCreatedChallenge}
+          setCreatingChallenge={setCreatingChallenge}
+          createChallenge={createChallenge}
+          copied={copied}
+          setCopied={setCopied}
+          calDone={calDone}
+          setCalDone={setCalDone}
+          calSaving={calSaving}
+          setCalSaving={setCalSaving}
+          calibrate={calibrate}
+          exNameOf={exNameOf}
+          finalMascot={finalMascot}
+          searchCal={search.cal}
+          startAnotherSet={startAnotherSet}
+          onSyncPendingNow={() => void syncPendingNow(true)}
+          go={go}
+        />
       )}
 
       {/* Duel / ranked result modal */}
       {duelResult && (
-        <ModalShell>
-          <Mascot size={150} mood={duelResult.outcome === 'win' ? 'hype' : duelResult.outcome === 'lose' ? 'sad' : 'happy'} line={duelResult.title} />
-          <h2 className="h1 mt12" style={{ color: duelResult.outcome === 'win' ? '#4ade80' : duelResult.outcome === 'lose' ? '#fca5a5' : '#fcd34d' }}>{duelResult.title}</h2>
-          <div className="small muted mt8">{duelResult.subtitle}</div>
-
-          {duelResult.confirmed && profile?.streakToday && (
-            <div
-              className="card mt12"
-              style={{
-                textAlign: 'center', padding: '12px 14px',
-                background: 'linear-gradient(135deg, rgba(251,191,36,.16), rgba(34,197,94,.14)), rgba(28,38,56,.95)',
-                border: '1px solid rgba(251,191,36,.45)',
-              }}
-            >
-              <div className="bold" style={{ fontSize: 17, color: '#fbbf24' }}>
-                {streakGrew ? tr('train.ceremonyStreakGrew', { n: streakNow }) : tr('train.ceremonyStreakKept', { n: streakNow })}
-              </div>
-              {(xpDelta > 0 || coinsDelta > 0) && (
-                <div className="row center mt8" style={{ justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  {xpDelta > 0 && <span className="chip chip-blue">+{xpDelta} XP</span>}
-                  {coinsDelta > 0 && <span className="chip chip-gold">+{coinsDelta} 💰</span>}
-                </div>
-              )}
-              <div className="small muted" style={{ marginTop: 8 }}>{tr('train.ceremonyTomorrow')}</div>
-            </div>
-          )}
-
-          <div className="card mt16" style={{ padding: 16, background: 'rgba(255,255,255,.04)' }}>
-            <div className="row between">
-              <div className="col center" style={{ flex: 1 }}>
-                <div className="small muted">{myName}</div>
-                <div style={{ fontFamily: "'Rubik', sans-serif", fontSize: 44, fontWeight: 900, color: '#4ade80' }}>{duelResult.myScore}</div>
-              </div>
-              <div className="h1 muted">:</div>
-              <div className="col center" style={{ flex: 1 }}>
-                <div className="small muted">{oppDisplayName}</div>
-                <div style={{ fontFamily: "'Rubik', sans-serif", fontSize: 44, fontWeight: 900, color: '#38bdf8' }}>{duelResult.oppScore}</div>
-              </div>
-            </div>
-          </div>
-
-          <div className="mt12">
-            {duelResult.confirmed && (
-              <div>
-                <span className="chip chip-green">{tr('auto.train.eloConfirmedByServer', undefined, 'Рейтинг подтверждён сервером')}</span>
-                <div className="mt8 bold" style={{ fontSize: 20, color: (duelResult.delta || 0) >= 0 ? '#4ade80' : '#f87171' }}>
-                  {(duelResult.delta || 0) >= 0 ? `+${duelResult.delta || 0}` : String(duelResult.delta)}
-                  {duelResult.newElo !== undefined ? ` · ELO ${duelResult.newElo}` : ''}
-                </div>
-              </div>
-            )}
-            {duelResult.eloPending && !duelResult.confirmed && (
-              <div className="small muted">{tr('auto.train.eloWaitingConfirm', undefined, '⏳ Отправляем счёт и ждём подтверждения соперника (до 15 сек)…')}</div>
-            )}
-            {duelResult.eloFailed && !duelResult.confirmed && (
-              <div className="small" style={{ color: '#fcd34d' }}>{tr('auto.train.eloNotConfirmedYet', undefined, 'Сервер пока не подтвердил рейтинг — результат дуэли записан на экране, проверь историю позже.')}</div>
-            )}
-          </div>
-
-          {mode === 'ranked' && (
-            duelResult.dailyFree ? (
-              <div className="card mt12" style={{ padding: '10px 12px', background: 'rgba(255,255,255,.04)' }}>
-                <div className="small bold" style={{ color: '#86efac' }}>{tr('train.freeDailyBotNote')}</div>
-              </div>
-            ) : (
-              <div className="card mt12" style={{ padding: '10px 12px', background: 'rgba(251,191,36,.06)', border: '1px solid rgba(251,191,36,.28)' }}>
-                {!duelResult.eloPending && (
-                  <div className="small bold" style={{ color: duelResult.outcome === 'win' ? '#4ade80' : duelResult.outcome === 'lose' ? '#fca5a5' : '#fcd34d' }}>
-                    {duelResult.outcome === 'win' ? tr('tickets.settleWin') : duelResult.outcome === 'draw' ? tr('tickets.settleDraw') : tr('tickets.settleLose')}
-                  </div>
-                )}
-                <div className="small muted mt8" style={{ marginTop: duelResult.eloPending ? 0 : 6 }}>
-                  {tr('tickets.balanceNow', { n: duelResult.ticketsLeft ?? duelTickets })}
-                </div>
-              </div>
-            )
-          )}
-
-          <div className="col mt16" style={{ gap: 8 }}>
-            {mode === 'ranked' ? (
-              duelResult.dailyFree ? (
-                <>
-                  <button
-                    className="btn btn-gold btn-block"
-                    onClick={() => {
-                      clearRoundTimers();
-                      prepareAnotherRound();
-                      void startBotMatchRef.current();
-                    }}
-                  >
-                    {tr('train.botNowBtn')}
-                  </button>
-                  <button
-                    className="btn btn-secondary btn-block"
-                    onClick={() => {
-                      clearRoundTimers();
-                      destroyConnAndPeer();
-                      setOppConnected(false);
-                      setConnState('idle');
-                      prepareAnotherRound();
-                      void startSearch();
-                    }}
-                  >
-                    {tr('train.findOpponent')}
-                  </button>
-                </>
-              ) : (
-              <>
-                {((duelResult.ticketsLeft ?? duelTickets) > 0) ? (
-                  <>
-                    <button
-                      className="btn btn-gold btn-block"
-                      onClick={() => {
-                        clearRoundTimers();
-                        destroyConnAndPeer();
-                        setOppConnected(false);
-                        setConnState('idle');
-                        setOppName('');
-                        setOppAvatar(null);
-                        setOppElo(null);
-                        prepareAnotherRound();
-                        void startSearch();
-                      }}
-                    >
-                      {tr('tickets.playAgainTicket')}
-                    </button>
-                    {duelResult.isBot && (
-                      <button
-                        className="btn btn-secondary btn-block"
-                        onClick={() => {
-                          clearRoundTimers();
-                          prepareAnotherRound();
-                          void startBotMatchRef.current();
-                        }}
-                      >
-                        {tr('tickets.rematchBot')}
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <button className="btn btn-gold btn-block" onClick={() => { haptic('light'); setShopOpen(true); }}>
-                    {tr('tickets.buyToPlay')}
-                  </button>
-                )}
-              </>
-              )
-            ) : (
-              <button className="btn btn-primary btn-block" onClick={prepareAnotherRound}>{tr('auto.train.anotherRound', undefined, 'Ещё раунд')}</button>
-            )}
-            <div className="row" style={{ gap: 8 }}>
-              <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={() => { destroyConnAndPeer(); go('/duel'); }}>
-                {tr('auto.train.toDuelWithFriend', undefined, 'В дуэль с другом')}
-              </button>
-              <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={() => go('/')}>{tr('train.toHome')}</button>
-            </div>
-          </div>
-        </ModalShell>
+        <DuelResultModal
+          tr={tr}
+          duelResult={duelResult}
+          profile={profile}
+          mode={mode}
+          duelTickets={duelTickets}
+          streakGrew={streakGrew}
+          streakNow={streakNow}
+          xpDelta={xpDelta}
+          coinsDelta={coinsDelta}
+          myName={myName}
+          oppDisplayName={oppDisplayName}
+          clearRoundTimers={clearRoundTimers}
+          prepareAnotherRound={prepareAnotherRound}
+          onStartBotMatch={() => startBotMatchRef.current()}
+          destroyConnAndPeer={destroyConnAndPeer}
+          setOppConnected={setOppConnected}
+          setConnState={setConnState}
+          setOppName={setOppName}
+          setOppAvatar={setOppAvatar}
+          setOppElo={setOppElo}
+          onStartSearch={startSearch}
+          onBuyTickets={() => setShopOpen(true)}
+          go={go}
+        />
       )}
 
       <DuelShopModal
@@ -3045,14 +2814,6 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       />
     </div>
   );
-}
-
-function exerciseEngineMismatch(engine: InstanceType<typeof RepEngine> | null, ex: ExerciseKey): boolean {
-  return Boolean(engine && (engine as unknown as { exercise: string }).exercise !== ex);
-}
-
-function duelLikeForCanvas(m: Mode): boolean {
-  return m === 'duel' || m === 'ranked';
 }
 
 export default TrainPage;

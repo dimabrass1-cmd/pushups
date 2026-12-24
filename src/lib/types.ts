@@ -23,6 +23,7 @@ export interface Profile {
   onboarded: boolean;
   streakCurrent: number;
   streakToday?: boolean;
+  lastStreakDay?: string | null;
   weekDuels?: number;
   streakBest: number;
   streakFreezes: number;

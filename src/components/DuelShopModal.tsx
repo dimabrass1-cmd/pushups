@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiCall } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { DEFAULT_POLL_MAX_ATTEMPTS, decideBalancePoll, decideInvoicePoll, purchaseStatusTextKey } from '../lib/purchasePolling';
 import { useStore } from '../lib/store';
 import { haptic, openInvoice, openTelegramLink } from '../lib/telegram';
 
@@ -12,6 +13,16 @@ interface DuelShopModalProps {
   open: boolean;
   onClose: () => void;
   onBalanceChange?: (n: number) => void;
+}
+
+async function fetchInvoicePaid(payload: string | null): Promise<boolean | undefined> {
+  if (!payload) return undefined;
+  try {
+    const r: any = await apiCall('get_duel_invoice_status', { payload }, 10000);
+    return Boolean(r?.ok && r.paid);
+  } catch {
+    return false;
+  }
 }
 
 export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalProps) {
@@ -27,6 +38,7 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
   const runIdRef = useRef(0);
   const startBalanceRef = useRef(duelTickets);
   const balanceRef = useRef(duelTickets);
+  const invoicePayloadRef = useRef<string | null>(null);
   balanceRef.current = duelTickets;
 
   const clearTimers = useCallback(() => {
@@ -37,6 +49,7 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
   useEffect(() => {
     if (!open) {
       runIdRef.current++;
+      invoicePayloadRef.current = null;
       clearTimers();
       setStage('idle');
       setMsg(null);
@@ -56,9 +69,10 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
     setStage('checking');
     setShowBotBtn(false);
     setShowRefresh(false);
-    setMsg({ tone: 'info', text: tr('tickets.checkingPayment') });
+    setMsg({ tone: 'info', text: tr(purchaseStatusTextKey('checking', undefined)) });
+    let lastInvoicePaid: boolean | undefined = undefined;
 
-    for (let attempt = 1; attempt <= 8; attempt++) {
+    for (let attempt = 1; attempt <= DEFAULT_POLL_MAX_ATTEMPTS; attempt++) {
       await new Promise<void>((resolve) => {
         const id = setTimeout(() => {
           timersRef.current.delete(id);
@@ -67,20 +81,33 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
         timersRef.current.add(id);
       });
       if (runIdRef.current !== runId) return;
+      const invoicePaid = await fetchInvoicePaid(invoicePayloadRef.current);
+      lastInvoicePaid = invoicePaid ?? lastInvoicePaid;
       const bal = await getDuelTickets();
       if (runIdRef.current !== runId) return;
-      if (bal !== null && (bal > startBalanceRef.current || attempt >= 3)) {
+      const base = {
+        balance: bal,
+        startBalance: startBalanceRef.current,
+        attempt,
+        maxAttempts: DEFAULT_POLL_MAX_ATTEMPTS,
+      };
+      const decision = invoicePaid === undefined
+        ? decideBalancePoll(base)
+        : decideInvoicePoll({ ...base, invoicePaid });
+      if (decision.action === 'success') {
         haptic('success');
         setStage('idle');
         setMsg({ tone: 'success', text: tr('tickets.buySuccess') });
-        onBalanceChange?.(bal);
+        onBalanceChange?.(decision.balance);
         return;
       }
+      if (decision.action === 'pending') break;
+      setMsg({ tone: 'info', text: tr(purchaseStatusTextKey('checking', lastInvoicePaid)) });
     }
 
     if (runIdRef.current !== runId) return;
     setStage('idle');
-    setMsg({ tone: 'info', text: tr('tickets.buyPending') });
+    setMsg({ tone: 'info', text: tr(purchaseStatusTextKey('pending', lastInvoicePaid)) });
     setShowRefresh(true);
   }, [getDuelTickets, onBalanceChange, tr]);
 
@@ -93,6 +120,7 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
     setShowBotBtn(false);
     setShowRefresh(false);
     startBalanceRef.current = balanceRef.current;
+    invoicePayloadRef.current = null;
 
     let r: any;
     try {
@@ -108,6 +136,7 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
       return;
     }
 
+    invoicePayloadRef.current = typeof r.payload === 'string' && r.payload ? r.payload : null;
     const status = await openInvoice(String(r.invoiceLink));
     if (runIdRef.current !== runId) return;
 
@@ -134,16 +163,26 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
     const runId = runIdRef.current;
     setStage('checking');
     setMsg({ tone: 'info', text: tr('tickets.checkingPayment') });
+    const invoicePaid = await fetchInvoicePaid(invoicePayloadRef.current);
     const bal = await getDuelTickets();
     if (runIdRef.current !== runId) return;
     setStage('idle');
-    if (bal !== null && bal > startBalanceRef.current) {
+    const base = {
+      balance: bal,
+      startBalance: startBalanceRef.current,
+      attempt: DEFAULT_POLL_MAX_ATTEMPTS,
+      maxAttempts: DEFAULT_POLL_MAX_ATTEMPTS,
+    };
+    const decision = invoicePaid === undefined
+      ? decideBalancePoll(base)
+      : decideInvoicePoll({ ...base, invoicePaid });
+    if (decision.action === 'success') {
       haptic('success');
       setMsg({ tone: 'success', text: tr('tickets.buySuccess') });
       setShowRefresh(false);
-      onBalanceChange?.(bal);
+      onBalanceChange?.(decision.balance);
     } else {
-      setMsg({ tone: 'info', text: tr('tickets.buyPending') });
+      setMsg({ tone: 'info', text: tr(purchaseStatusTextKey('pending', invoicePaid)) });
       setShowRefresh(true);
     }
   }, [getDuelTickets, onBalanceChange, stage, tr]);

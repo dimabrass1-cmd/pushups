@@ -99,25 +99,26 @@ function Toasts() {
 
 function LegalPage({ kind, go }: { kind: 'privacy' | 'terms'; go: (to: string) => void }) {
   const isP = kind === 'privacy';
+  const { t: tr } = useI18n();
   return (
     <div className="page">
-      <button className="btn btn-dark btn-sm mb12" onClick={() => go('/profile')}>← Назад</button>
+      <button className="btn btn-dark btn-sm mb12" onClick={() => go('/profile')}>{tr('common.back')}</button>
       <div className="card">
-        <h1 className="h1">{isP ? 'Политика конфиденциальности' : 'Условия использования'}</h1>
+        <h1 className="h1">{isP ? tr('legal.privacyTitle') : tr('legal.termsTitle')}</h1>
         <div className="col mt12" style={{ gap: 12, lineHeight: 1.5, fontSize: 14 }}>
           {isP ? (
             <>
-              <p style={{ margin: 0 }}><b>Камера остаётся на твоём телефоне.</b> Видео и снимки с камеры обрабатываются прямо в браузере Telegram (MediaPipe). Мы не записываем, не отправляем и не храним видео с твоей камерой на сервере.</p>
-              <p style={{ margin: 0 }}><b>Какие данные сохраняются в профиле:</b> имя, никнейм и ID Telegram (для входа и профиля), количество засчитанных повторений, результаты тренировок, рейтинг ELO, уровень, монеты, серия дней и задания.</p>
-              <p style={{ margin: 0 }}><b>Уведомления:</b> если ты нажал Start в боте @pushupbattleapp_bot и включил напоминания в профиле, бот может присылать сообщения от имени Огурчика. Отключить их можно в любой момент переключателем в «Профиле» или блокировкой бота.</p>
-              <p style={{ margin: 0 }}><b>Данные и аналитика:</b> мы не отправляем видео на сервер, не используем рекламные трекеры и не собираем фоновую аналитику поведения.</p>
+              <p style={{ margin: 0 }}><b>{tr('legal.privacyCameraLead')}</b> {tr('legal.privacyCameraBody')}</p>
+              <p style={{ margin: 0 }}><b>{tr('legal.privacyProfileLead')}</b> {tr('legal.privacyProfileBody')}</p>
+              <p style={{ margin: 0 }}><b>{tr('legal.privacyNotifLead')}</b> {tr('legal.privacyNotifBody')}</p>
+              <p style={{ margin: 0 }}><b>{tr('legal.privacyAnalyticsLead')}</b> {tr('legal.privacyAnalyticsBody')}</p>
             </>
           ) : (
             <>
-              <p style={{ margin: 0 }}><b>Здоровье прежде всего.</b> Перед тренировкой разомнись. Не выполняй упражнения через боль. Используй восстановительные дни — мышцы растут в отдыхе. При травмах или заболеваниях сердечно-сосудистой системы сначала проконсультируйся с врачом.</p>
-              <p style={{ margin: 0 }}><b>Честная игра:</b> счёт повторений ведёт камера автоматически по видимой технике. Попытки обмана (накрутка счётчика, запросы мимо сервера) нарушают правила дуэлей и лиг.</p>
-              <p style={{ margin: 0 }}><b>Результат работы камеры:</b> точность зависит от освещения и положения телефона. Следуй подсказкам Огурчика о ракурсе и технике — так счёт будет максимально точным.</p>
-              <p style={{ margin: 0 }}>Приложение предоставляется «как есть». Виртуальные монеты имеют только внутриигровую ценность и не выводятся в деньги.</p>
+              <p style={{ margin: 0 }}><b>{tr('legal.termsHealthLead')}</b> {tr('legal.termsHealthBody')}</p>
+              <p style={{ margin: 0 }}><b>{tr('legal.termsFairLead')}</b> {tr('legal.termsFairBody')}</p>
+              <p style={{ margin: 0 }}><b>{tr('legal.termsCameraLead')}</b> {tr('legal.termsCameraBody')}</p>
+              <p style={{ margin: 0 }}>{tr('legal.termsAsIsBody')}</p>
             </>
           )}
         </div>

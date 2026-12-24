@@ -1,4 +1,14 @@
-import { admin, APP_URL, CORS, getSecret, sendTg, validTz, verifyInitData } from './common.ts';
+import { admin, APP_URL, CORS, getSecret, sendTg, validTz, verifyInitData } from '../_shared/common.ts';
+import { challengeNotification, parsePushLocale } from '../_shared/pushMessages.ts';
+import {
+  createEventRateLimiter,
+  isValidEventName,
+  isValidUuid,
+  parseBotFinishRequest,
+  parseWorkoutRequest,
+  sanitizeEventProps,
+  validateDuelScores,
+} from './validation.mjs';
 
 function isoWeekKey(mondayDateStr: string): string {
   const d = new Date(mondayDateStr + 'T12:00:00Z');
@@ -16,6 +26,22 @@ const uidCache = new Map<string, { uid: string; exp: number }>();
 const UID_CACHE_TTL = 10 * 60 * 1000;
 const botStartedSetUids = new Set<string>();
 const leaguePointsRefreshedAt = new Map<string, number>();
+const allowEvent = createEventRateLimiter({ limit: 30, windowMs: 60000 });
+
+function badRequest(error: string) {
+  return Response.json({ ok: false, error }, { status: 400, headers: CORS });
+}
+
+async function saveProfileLocale(db: ReturnType<typeof admin>, uid: string, lang: unknown): Promise<void> {
+  const locale = parsePushLocale(lang);
+  if (!locale) return;
+  try {
+    const { error } = await db.from('profiles').update({ locale }).eq('id', uid);
+    if (error) console.error('profile locale update failed', error);
+  } catch (e) {
+    console.error('profile locale update error', e);
+  }
+}
 
 function mapQuest(q: Record<string, unknown>) {
   return {
@@ -38,7 +64,8 @@ function cleanErr(e: unknown): string {
     'not_enough_coins', 'already_owned', 'not_for_sale', 'freeze_full', 'already_done', 'already_recovery',
     'recovery_limit', 'chest_not_ready', 'chest_already_claimed', 'already claimed', 'quest not complete',
     'quest not found', 'challenge_limit', 'workout not found', 'bad duration', 'bad reps', 'not_a_participant',
-    'no_duel_tickets', 'bad session', 'bad result', 'bad room', 'bad ex',
+    'no_duel_tickets', 'bad session', 'bad result', 'bad room', 'bad ex', 'session_settled', 'daily_bot_limit',
+    'bad match state', 'bad match', 'bad clientId', 'bad exercise', 'bad bestSet', 'bad input', 'rate_limited',
   ];
   for (const k of known) if (msg.includes(k)) return k;
   return 'server_error';
@@ -84,17 +111,15 @@ async function notifyChallengeEvent(db: ReturnType<typeof admin>, ev: Record<str
   if (type === 'attempt' && ev.notify === false) return;
   const { data: existing } = await db.from('push_log').select('id').eq('kind', kind).limit(1);
   if (existing && existing.length) return;
-  const { data: creator } = await db.from('profiles').select('telegram_id, push_enabled, bot_started').eq('id', String(ev.creatorId)).maybeSingle();
+  const { data: creator } = await db.from('profiles').select('telegram_id, push_enabled, bot_started, locale').eq('id', String(ev.creatorId)).maybeSingle();
   if (!creator || !creator.telegram_id || creator.push_enabled === false || creator.bot_started === false) return;
-  const exName = ev.exercise === 'squat' ? 'приседаний' : ev.exercise === 'situp' ? 'подъёмов корпуса' : 'отжиманий';
-  const kb = [[{ text: '🥒 Ответить на вызов', web_app: { url: `${APP_URL}?startapp=${code}` } }]];
-  let text = '';
-  if (type === 'opponent_win') {
-    text = `💪 <b>Друг побил твой вызов!</b>\nСделал ${ev.oppReps} ${exName} против твоих ${ev.creatorReps}. Огурчик говорит: «Реванш? Я в тебя верю!»`;
-  } else {
-    text = `👀 Друг попробовал побить твои ${ev.creatorReps} ${exName}, но остановился на ${ev.oppReps}. Пока твой результат держится!`;
-  }
-  const r = await sendTg(Number(creator.telegram_id), text, kb);
+  const msg = challengeNotification(creator.locale, type, {
+    oppReps: ev.oppReps,
+    creatorReps: ev.creatorReps,
+    exercise: ev.exercise,
+  });
+  const kb = [[{ text: msg.button, web_app: { url: `${APP_URL}?startapp=${code}` } }]];
+  const r = await sendTg(Number(creator.telegram_id), msg.text, kb);
   if (r.ok) await db.from('push_log').insert({ user_id: String(ev.creatorId), kind });
   if (r.blocked) await db.from('profiles').update({ bot_started: false }).eq('id', String(ev.creatorId));
 }
@@ -153,7 +178,10 @@ Deno.serve(async (req: Request) => {
 
     switch (action) {
       case 'bootstrap': {
-        await db.rpc('pb_bootstrap_prep', { p_uid: uid });
+        await Promise.all([
+          db.rpc('pb_bootstrap_prep', { p_uid: uid }),
+          saveProfileLocale(db, uid, body.lang),
+        ]);
         const { data: profile } = await db.rpc('pb_profile_json', { p_uid: uid });
         const tz = validTz(profile?.timezone);
         const today = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -164,20 +192,32 @@ Deno.serve(async (req: Request) => {
         const wsEnd = new Date(wsDate);
         wsEnd.setUTCDate(wsEnd.getUTCDate() + 6);
         const wsEndStr = wsEnd.toISOString().slice(0, 10);
+        const yDate = new Date(today + 'T12:00:00Z');
+        yDate.setUTCDate(yDate.getUTCDate() - 1);
+        const yesterday = yDate.toISOString().slice(0, 10);
 
         const rawSrc = String(body.source || '');
         const acqSrc = /^[a-zA-Z0-9_-]{1,40}$/.test(rawSrc) ? rawSrc : null;
-        const [questsQ, achQ, wkQ, recentQ, chalQ] = await Promise.all([
+        const [questsQ, achQ, wkQ, recentQ, chalQ, yesterdayQ, leagueWinsQ, leagueTop3Q, chalWinsQ] = await Promise.all([
           db.from('daily_quests').select('code, kind, exercise, target, progress, xp_reward, coin_reward, league_pts, claimed').eq('user_id', uid).eq('day', today),
           db.from('user_achievements').select('code').eq('user_id', uid),
           db.from('workouts').select('day').eq('user_id', uid).gte('day', ws).lte('day', wsEndStr),
           db.from('workouts').select('id, exercise, reps, best_set, duration_sec, created_at').eq('user_id', uid).order('created_at', { ascending: false }).limit(8),
           db.from('challenges').select(CHALLENGE_COLS).or(`creator_id.eq.${uid},opponent_id.eq.${uid}`).order('created_at', { ascending: false }).limit(15),
+          db.from('workouts').select('exercise, reps').eq('user_id', uid).eq('day', yesterday),
+          db.from('league_results').select('*', { count: 'exact', head: true }).eq('user_id', uid).eq('rank', 1),
+          db.from('league_results').select('*', { count: 'exact', head: true }).eq('user_id', uid).lte('rank', 3),
+          db.from('challenges').select('*', { count: 'exact', head: true }).eq('winner_id', uid).eq('status', 'completed'),
           db.rpc('pb_touch_active', { p_uid: uid, p_day: today, p_source: acqSrc }),
         ]);
         const weekActiveDays = new Set((wkQ.data || []).map((w: Record<string, unknown>) => w.day)).size;
         const challenges = await attachNames(db, chalQ.data || []);
         const questsRaw = (questsQ.data || []).slice().sort((a, b) => (a.code === 'main' ? -1 : b.code === 'main' ? 1 : a.code === 'easy' ? -1 : 1));
+        const mainQuest = questsRaw.find((q) => q.code === 'main');
+        const mainEx = mainQuest?.exercise ? String(mainQuest.exercise) : 'any';
+        const yesterdayReps = (yesterdayQ.data || [])
+          .filter((w) => mainEx === 'any' || w.exercise === mainEx)
+          .reduce((sum, w) => sum + (Number(w.reps) || 0), 0);
         return Response.json({
           ok: true,
           serverDate: today,
@@ -189,24 +229,72 @@ Deno.serve(async (req: Request) => {
           weekChestReady: weekActiveDays >= 4 && profile?.weekChestClaimed !== isoWeekKey(ws),
           weekChestClaimed: profile?.weekChestClaimed === isoWeekKey(ws),
           recentWorkouts: recentQ.data || [],
+          yesterdayReps,
+          achievementStats: {
+            leagueWins: Number(leagueWinsQ.count) || 0,
+            leagueTop3: Number(leagueTop3Q.count) || 0,
+            challengeWins: Number(chalWinsQ.count) || 0,
+          },
           challenges,
         }, { headers: CORS });
       }
 
       case 'record_workout': {
-        const reps = Math.round(Math.max(1, Math.min(250, Number(body.reps) || 0)));
-        const dur = Math.max(1, Math.min(3600, Number(body.durationSec) || reps));
-        const ex = String(body.exercise || 'push');
-        const bestSet = Math.round(Math.max(1, Math.min(reps, Number(body.bestSet) || reps)));
-        const ctx = ['free', 'daily', 'duel', 'ranked', 'challenge'].includes(String(body.context)) ? String(body.context) : 'free';
-        const chCode = body.challengeCode ? String(body.challengeCode).slice(0, 30) : null;
+        const parsed: any = parseWorkoutRequest(body);
+        if (!parsed.ok) {
+          try {
+            await db.from('anticheat_events').insert({
+              user_id: uid,
+              kind: 'invalid_workout_request',
+              ex: typeof body.exercise === 'string' ? body.exercise.slice(0, 20) : null,
+              reps: typeof body.reps === 'number' && Number.isFinite(body.reps) ? Math.trunc(body.reps) : null,
+              duration_sec: typeof body.durationSec === 'number' && Number.isFinite(body.durationSec) ? body.durationSec : null,
+              meta: { reason: String(parsed.error || 'invalid').slice(0, 120) },
+            });
+          } catch (e) {
+            console.error('anticheat log failed', e);
+          }
+          return badRequest(parsed.error);
+        }
+        const w = parsed.value;
+        const pSource = (w.context === 'duel' || w.context === 'ranked') ? 'duel' : w.context === 'challenge' ? 'challenge' : 'camera';
         const { data, error } = await db.rpc('pb_record_workout', {
-          p_user: uid, p_ex: ex, p_reps: reps, p_dur: dur, p_source: 'camera', p_context: ctx,
-          p_best_set: bestSet, p_challenge_code: chCode,
+          p_user: uid, p_ex: w.exercise, p_reps: w.reps, p_dur: w.durationSec, p_source: pSource, p_context: w.context,
+          p_best_set: w.bestSet, p_challenge_code: w.challengeCode, p_client_id: w.clientId,
         });
-        if (error) return Response.json({ ok: false, error: cleanErr(error) }, { headers: CORS });
-        if (data?.challengeEvent) await notifyChallengeEvent(db, data.challengeEvent);
+        if (error) {
+          const clean = cleanErr(error);
+          try {
+            await db.from('anticheat_events').insert({
+              user_id: uid,
+              kind: 'workout_rpc_error',
+              ex: w.exercise,
+              reps: w.reps,
+              duration_sec: w.durationSec,
+              meta: { reason: clean, message: String((error as { message?: string })?.message || '').slice(0, 200) },
+            });
+          } catch (e) {
+            console.error('anticheat log failed', e);
+          }
+          if (['bad reps', 'bad duration', 'bad exercise', 'bad bestSet', 'bad clientId', 'bad input'].includes(clean)) {
+            return badRequest(clean);
+          }
+          return Response.json({ ok: false, error: clean }, { headers: CORS });
+        }
+        if (data && data.ok === false && data.error === 'rate_limited') {
+          return Response.json({ ok: false, error: 'rate_limited', retryAfterSec: Number(data.retryAfterSec) || 60 }, { status: 429, headers: CORS });
+        }
+        if (!data?.duplicate && data?.challengeEvent) await notifyChallengeEvent(db, data.challengeEvent);
         return Response.json(data, { headers: CORS });
+      }
+
+      case 'track_event': {
+        if (!isValidEventName(body.name)) return badRequest('bad event');
+        if (!allowEvent(uid)) return Response.json({ ok: false, error: 'rate_limited' }, { status: 429, headers: CORS });
+        const props = sanitizeEventProps(body.props);
+        const { error } = await db.from('events').insert({ user_id: uid, name: body.name, props });
+        if (error) return Response.json({ ok: false, error: 'server_error' }, { headers: CORS });
+        return Response.json({ ok: true }, { headers: CORS });
       }
 
       case 'claim_quest':
@@ -219,10 +307,15 @@ Deno.serve(async (req: Request) => {
         return await sendRpc('pb_calibrate', {
           p_user: uid, p_push: Number(body.push) || 8, p_squat: Number(body.squat) || 10, p_situp: Number(body.situp) || 10,
         });
-      case 'save_settings':
-        return await sendRpc('pb_save_settings', {
-          p_user: uid, p_tz: String(body.tz || 'Europe/Moscow'), p_push_enabled: body.pushEnabled !== false, p_push_hour: Number(body.pushHour) || 19,
-        });
+      case 'save_settings': {
+        const [res] = await Promise.all([
+          sendRpc('pb_save_settings', {
+            p_user: uid, p_tz: String(body.tz || 'Europe/Moscow'), p_push_enabled: body.pushEnabled !== false, p_push_hour: Number(body.pushHour) || 19,
+          }),
+          saveProfileLocale(db, uid, body.lang),
+        ]);
+        return res;
+      }
       case 'weekly_chest':
         return await sendRpc('pb_weekly_chest', { p_user: uid });
       case 'create_challenge': {
@@ -238,38 +331,68 @@ Deno.serve(async (req: Request) => {
         return Response.json({ ok: true, challenge: arr[0] }, { headers: CORS });
       }
       case 'report_duel': {
-        const oppPid = body.oppPid && UUID_RE.test(String(body.oppPid)) ? String(body.oppPid) : null;
-        const sessionId = body.sessionId && UUID_RE.test(String(body.sessionId)) ? String(body.sessionId) : null;
-        return await sendRpc('pb_report_duel', {
-          p_user: uid, p_room: String(body.room || ''), p_ex: String(body.ex || 'push'),
-          p_my_score: Number(body.myScore) || 0, p_opp_score: Number(body.oppScore) || 0,
-          p_opp_pid: oppPid, p_submit: body.submit !== false,
-          p_session_id: sessionId, p_settle_timeout: body.settleTimeout === true,
+        if (!isValidUuid(body.matchId)) return Response.json({ ok: false, error: 'bad match' }, { status: 400, headers: CORS });
+        const scores: any = validateDuelScores(body.myScore, body.oppScore);
+        if (!scores.ok) return badRequest(scores.error);
+        const durationSec = body.durationSec === undefined ? 0 : body.durationSec;
+        if (typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec < 0 || durationSec > 3600) {
+          return badRequest('bad duration');
+        }
+        return await sendRpc('pb_report_match_duel', {
+          p_user: uid, p_match_id: body.matchId, p_my_score: scores.myScore, p_opp_score: scores.oppScore,
+          p_duration_sec: durationSec, p_surrender: body.surrender === true,
+          p_submit: body.submit !== false, p_settle_timeout: body.settleTimeout === true,
+        });
+      }
+      case 'create_duel_match': {
+        const ex = body.ex;
+        if (typeof ex !== 'string' || !['push', 'squat', 'situp'].includes(ex)) return badRequest('bad ex');
+        if (body.matchId !== undefined && body.matchId !== null && !isValidUuid(body.matchId)) return badRequest('bad match');
+        if (body.sessionId !== undefined && body.sessionId !== null && !isValidUuid(body.sessionId)) return badRequest('bad session');
+        return await sendRpc('pb_duel_match_create', {
+          p_user: uid, p_match_id: body.matchId || crypto.randomUUID(), p_ex: ex,
+          p_session_id: body.sessionId || null, p_stake: body.stake !== false,
+        });
+      }
+      case 'join_duel_match': {
+        if (!isValidUuid(body.matchId)) return badRequest('bad match');
+        if (body.sessionId !== undefined && body.sessionId !== null && !isValidUuid(body.sessionId)) return badRequest('bad session');
+        return await sendRpc('pb_duel_match_join', {
+          p_user: uid, p_match_id: body.matchId, p_session_id: body.sessionId || null,
+          p_stake: typeof body.stake === 'boolean' ? body.stake : null,
         });
       }
       case 'start_duel': {
         const sessionId = body.sessionId && UUID_RE.test(String(body.sessionId)) ? String(body.sessionId) : null;
-        if (!sessionId) return Response.json({ ok: false, error: 'bad session' }, { headers: CORS });
+        const ex = String(body.ex || 'push');
+        if (!sessionId || body.isBot !== true) return badRequest('bad session');
+        if (!['push', 'squat', 'situp'].includes(ex)) return badRequest('bad ex');
         return await sendRpc('pb_duel_start', {
-          p_user: uid, p_session_id: sessionId, p_ex: String(body.ex || 'push'),
-          p_is_bot: body.isBot === true, p_bot_elo: Math.round(Number(body.botElo) || 1000),
+          p_user: uid, p_session_id: sessionId, p_ex: ex,
+          p_is_bot: true, p_bot_elo: 1000,
         });
       }
       case 'start_daily_bot': {
         const sessionId = body.sessionId && UUID_RE.test(String(body.sessionId)) ? String(body.sessionId) : null;
-        if (!sessionId) return Response.json({ ok: false, error: 'bad session' }, { headers: CORS });
+        const ex = String(body.ex || 'push');
+        if (!sessionId) return badRequest('bad session');
+        if (!['push', 'squat', 'situp'].includes(ex)) return badRequest('bad ex');
         return await sendRpc('pb_daily_bot_start', {
-          p_user: uid, p_session_id: sessionId, p_ex: String(body.ex || 'push'),
-          p_bot_elo: Math.round(Number(body.botElo) || 1000),
+          p_user: uid, p_session_id: sessionId, p_ex: ex,
+          p_bot_elo: 1000,
         });
       }
       case 'finish_bot_duel': {
         const sessionId = body.sessionId && UUID_RE.test(String(body.sessionId)) ? String(body.sessionId) : null;
-        if (!sessionId) return Response.json({ ok: false, error: 'bad session' }, { headers: CORS });
+        const ex = String(body.ex || 'push');
+        if (!sessionId) return badRequest('bad session');
+        if (!['push', 'squat', 'situp'].includes(ex)) return badRequest('bad ex');
+        const parsed: any = parseBotFinishRequest(body);
+        if (!parsed.ok) return badRequest(parsed.error);
         return await sendRpc('pb_finish_bot_duel', {
-          p_user: uid, p_session_id: sessionId, p_ex: String(body.ex || 'push'),
-          p_my_score: Math.round(Number(body.myScore) || 0), p_opp_score: Math.round(Number(body.botScore) || 0),
-          p_duration_sec: Math.max(0, Math.min(600, Number(body.durationSec) || 0)), p_surrender: body.surrender === true,
+          p_user: uid, p_session_id: sessionId, p_ex: ex,
+          p_my_score: parsed.value.myScore, p_opp_score: 0,
+          p_duration_sec: parsed.value.durationSec, p_surrender: parsed.value.surrender,
         });
       }
       case 'settle_duel_ticket': {
@@ -307,7 +430,7 @@ Deno.serve(async (req: Request) => {
           });
           const j: any = await res.json().catch(() => ({}));
           if (j.ok && j.result) {
-            return Response.json({ ok: true, invoiceLink: String(j.result), tickets, stars }, { headers: CORS });
+            return Response.json({ ok: true, invoiceLink: String(j.result), payload, tickets, stars }, { headers: CORS });
           }
           console.error('createInvoiceLink failed', JSON.stringify(j));
           return Response.json({ ok: false, error: 'invoice_failed' }, { headers: CORS });
@@ -315,6 +438,21 @@ Deno.serve(async (req: Request) => {
           console.error('createInvoiceLink error', e);
           return Response.json({ ok: false, error: 'invoice_failed' }, { headers: CORS });
         }
+      }
+      case 'get_duel_invoice_status': {
+        const payload = typeof body.payload === 'string' ? body.payload : '';
+        if (!/^duel_[0-9a-f]{32}$/.test(payload)) return badRequest('bad invoice');
+        const { data, error } = await db.from('duel_invoices')
+          .select('payload, tickets, paid_at')
+          .eq('payload', payload)
+          .eq('user_id', uid)
+          .maybeSingle();
+        if (error) {
+          console.error('duel invoice status failed', error);
+          return Response.json({ ok: false, error: 'server_error' }, { status: 500, headers: CORS });
+        }
+        if (!data) return Response.json({ ok: false, error: 'invoice_not_found' }, { status: 404, headers: CORS });
+        return Response.json({ ok: true, payload: data.payload, paid: Boolean(data.paid_at), tickets: data.tickets }, { headers: CORS });
       }
       case 'duel_history': {
         const { data } = await db.from('matches').select('id, player1_id, player2_id, winner_id, score1, score2, ex, finished_at, is_bot')
@@ -337,7 +475,7 @@ Deno.serve(async (req: Request) => {
               id: m.id, ex: m.ex, myScore: myS, oppScore: opS,
               result: myS > opS ? 'win' : myS < opS ? 'lose' : 'draw',
               isBot: Boolean(m.is_bot),
-              opponentName: m.is_bot ? 'Бот Огурчик' : (names[oppId] || 'Соперник'), finishedAt: m.finished_at,
+              opponentName: m.is_bot ? null : (names[oppId] || null), finishedAt: m.finished_at,
             };
           }),
         }, { headers: CORS });

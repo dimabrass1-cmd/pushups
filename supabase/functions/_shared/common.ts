@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
+import { isAuthDateFresh, resolveInitDataMaxAgeSec } from './authPolicy.mjs';
 
 export const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -16,11 +17,11 @@ export function admin() {
   });
 }
 
-let secretCache: Record<string, string> = {};
+const secretCache: Record<string, string> = {};
 let secretCacheAt = 0;
 export async function getSecret(key: string): Promise<string> {
   const now = Date.now();
-  if (now - secretCacheAt > 30 * 60 * 1000 || !(key in secretCache)) {
+  if (now - secretCacheAt > 60 * 1000 || !(key in secretCache)) {
     const db = admin();
     const { data } = await db.from('app_secrets').select('key, value').in('key', ['bot_token', 'cron_secret', 'webhook_secret', 'dev_login_key']);
     for (const row of data || []) secretCache[row.key] = row.value;
@@ -90,7 +91,7 @@ export async function verifyInitData(initData: string): Promise<Record<string, u
     if (!timingSafeEqual(sig, hash)) return null;
     const authDate = Number(params.get('auth_date') || 0);
     const nowSec = Math.floor(Date.now() / 1000);
-    if (!authDate || nowSec - authDate > 7 * 86400 || authDate - nowSec > 600) return null;
+    if (!isAuthDateFresh(authDate, nowSec, resolveInitDataMaxAgeSec(Deno.env.get('INIT_DATA_MAX_AGE_SEC')))) return null;
     const userRaw = params.get('user');
     if (!userRaw) return null;
     const u = JSON.parse(userRaw);

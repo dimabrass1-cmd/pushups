@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Mascot } from '../game/mascot';
-import { LEAGUE_TIERS, eloTierIndex } from '../game/config.mjs';
+import { LEAGUE_TIERS } from '../game/config.mjs';
 import { useStore } from '../lib/store';
 import { useI18n } from '../lib/i18n';
 import type { LeagueData, LeagueRow } from '../lib/types';
@@ -81,9 +81,10 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
     );
   }
 
-  const tierIdx = eloTierIndex(profile?.elo ?? 1000);
+  const tierRaw = Number(data.tier ?? profile?.leagueTier ?? 0);
+  const tierIdx = Math.min(LEAGUE_TIERS.length - 1, Math.max(0, Math.floor(Number.isFinite(tierRaw) ? tierRaw : 0)));
   const tierInfo = LEAGUE_TIERS[tierIdx] || LEAGUE_TIERS[0];
-  const nextTierInfo = LEAGUE_TIERS[Math.min(4, tierIdx + 1)] || tierInfo;
+  const nextTierInfo = LEAGUE_TIERS[Math.min(LEAGUE_TIERS.length - 1, tierIdx + 1)] || tierInfo;
   const promo = Number(data.promotionSlots ?? 7);
   const demo = Number(data.demotionSlots ?? 0);
   const size = Number(data.size || data.rows?.length || 0);
@@ -219,7 +220,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
             <div className="col" style={{ minWidth: 0 }}>
               <div className="h1" style={{ fontSize: 22, color: tierInfo.color }}>{tierName(tierInfo.name)}</div>
               <div className="muted small mt8" style={{ fontSize: 12 }}>
-                {tierIdx === 4
+                {tierIdx === LEAGUE_TIERS.length - 1
                   ? tr('auto.league.marathonMax', undefined, 'Недельный марафон · до макс. лиги')
                   : tr('auto.league.marathonNext', undefined, 'Недельный марафон · до следующей лиги')}
               </div>
@@ -297,6 +298,9 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
               </div>
             );
           })}
+        </div>
+        <div className="muted small mt8" style={{ fontSize: 11, lineHeight: 1.4 }}>
+          {tr('common.leagueVsEloHint')}
         </div>
         <div className="muted small mt8" style={{ fontSize: 11, lineHeight: 1.4 }}>
           {tr('auto.league.promoDemoRule', { promo, demo }, 'Топ-{promo} выходят в следующую лигу · нижние {demo} при группе от 10 человек опускаются ниже')}

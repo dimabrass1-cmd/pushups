@@ -31,9 +31,10 @@ export function HomePage({ go }: { go: (to: string) => void }) {
   const { t: tr, lang } = useI18n();
   const store = useStore();
   const {
-    ready, offline, error, profile, quests, recentWorkouts, mascotLine, mascotMood, mascotSay, track,
-    claimQuest, buyFreeze, useRecovery, calibrate, claimChest, refresh, pushToast,
+    ready, offline, error, profile, quests, mascotLine, mascotMood, mascotSay, track,
+    claimQuest, buyFreeze, useRecovery: recoverDay, calibrate, claimChest, refresh, pushToast,
     weekActiveDays, weekChestReady, weekChestClaimed, incomingChallenge, clearIncomingChallenge,
+    serverDate, yesterdayReps,
   } = store;
 
   const [busy, setBusy] = useState<string | null>(null);
@@ -86,33 +87,31 @@ export function HomePage({ go }: { go: (to: string) => void }) {
   const mainPct = main && main.target > 0 ? Math.min(100, (main.progress / main.target) * 100) : 0;
   const sideQuests = quests.filter((q) => q.code !== 'main');
 
-  const yesterdayReps = useMemo(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 1);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    return recentWorkouts
-      .filter((w) => {
-        const d = new Date(w.created_at);
-        const wKey = Number.isNaN(d.getTime()) ? '' : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        return w.exercise === mainEx && wKey === key;
-      })
-      .reduce((sum, w) => sum + (Number(w.reps) || 0), 0);
-  }, [recentWorkouts, mainEx]);
-
   const homeLine = useMemo(() => {
     if (mascotLine) return mascotLine;
+    const todayKey = (() => {
+      if (serverDate && /^\d{4}-\d{2}-\d{2}$/.test(serverDate)) return serverDate;
+      try {
+        const s = new Intl.DateTimeFormat('en-CA', {
+          timeZone: profile?.timezone || undefined, year: 'numeric', month: '2-digit', day: '2-digit',
+        }).format(new Date());
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+      } catch {}
+      return new Date().toISOString().slice(0, 10);
+    })();
+    const lastDay = profile?.lastStreakDay || '';
+    const lastMs = lastDay ? Date.parse(`${lastDay.slice(0, 10)}T12:00:00Z`) : NaN;
+    const todayMs = Date.parse(`${todayKey}T12:00:00Z`);
+    const diffDays = Number.isNaN(lastMs) || Number.isNaN(todayMs) ? 0 : (todayMs - lastMs) / 86400e3;
+    const comeback = Boolean(lastDay && !mainDone && lastDay < todayKey && diffDays >= 3);
+    if (comeback) return lang === 'ru' ? safePick('comeback') : tr('ml.streak');
     if (lang !== 'ru') return mainDone ? tr('ml.goalDone') : tr('home.mascotDefault');
     if (!profile) return safePick('idle_home');
     if (profile.streakCurrent === 0 && !mainDone) return safePick('idle_home');
-    const lastDay = (profile as unknown as { lastStreakDay?: string | null }).lastStreakDay;
-    if (lastDay && !mainDone) {
-      const t = Date.parse(lastDay);
-      if (!Number.isNaN(t) && Date.now() - t >= 3 * 86400e3) return safePick('comeback');
-    }
     if (mainDone) return safePick('goal_done');
     if (mainPct >= 50) return safePick('goal_half', { target: main?.target });
     return safePick('idle_home');
-  }, [mascotLine, profile, mainDone, mainPct, main?.target, lang, tr]);
+  }, [mascotLine, profile, mainDone, mainPct, main?.target, lang, tr, serverDate]);
 
   const exName = (ex: string): string => {
     if (ex === 'squat') return tr('common.exSquat');
@@ -665,7 +664,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
                     style={{ flex: 1 }}
                     disabled={busy === 'recovery'}
                     onClick={() => run('recovery', async () => {
-                      const ok = await useRecovery();
+                      const ok = await recoverDay();
                       if (ok) setConfirmRecovery(false);
                     })}
                   >

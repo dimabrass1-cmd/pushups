@@ -14,6 +14,9 @@ export interface StoreShape {
   error: string | null;
   isAuthedTg: boolean;
   profile: Profile | null;
+  serverDate: string | null;
+  yesterdayReps: number;
+  achievementStats: { leagueWins: number; leagueTop3: number; challengeWins: number };
   quests: Quest[];
   unlockedAchievements: string[];
   weekActiveDays: number;
@@ -33,11 +36,13 @@ export interface StoreShape {
   duelTickets: number;
   startDuelSession: (args: { sessionId: string; ex: string; isBot?: boolean; botElo?: number }) => Promise<any>;
   startDailyBotSession: (args: { sessionId: string; ex: string; botElo: number }) => Promise<any>;
+  createDuelMatch: (args: { ex: string; matchId?: string; sessionId?: string | null; stake?: boolean }) => Promise<any>;
+  joinDuelMatch: (args: { matchId: string; ex?: string; sessionId?: string | null; stake?: boolean }) => Promise<any>;
   reportBotDuel: (args: { sessionId: string; ex: string; myScore: number; botScore: number; durationSec: number; surrender?: boolean }) => Promise<any | null>;
   refundDuelTicket: (sessionId: string) => Promise<any | null>;
   getDuelTickets: () => Promise<number | null>;
-  recordWorkout: (args: { exercise: string; reps: number; bestSet: number; durationSec: number; context?: string; challengeCode?: string }, opts?: { silent?: boolean }) => Promise<WorkoutResult | null>;
-  reportDuel: (args: { room: string; ex: string; myScore: number; oppScore: number; oppPid?: string | null; submit?: boolean; sessionId?: string | null; settleTimeout?: boolean }) => Promise<any | null>;
+  recordWorkout: (args: { exercise: string; reps: number; bestSet: number; durationSec: number; context?: string; challengeCode?: string; clientId?: string }, opts?: { silent?: boolean }) => Promise<WorkoutResult | null>;
+  reportDuel: (args: { room: string; ex: string; myScore: number; oppScore: number; oppPid?: string | null; submit?: boolean; sessionId?: string | null; settleTimeout?: boolean; matchId?: string | null; durationSec?: number; surrender?: boolean }) => Promise<any | null>;
   createChallenge: (workoutId: string) => Promise<ChallengeInfo | null>;
   getChallenge: (code: string) => Promise<ChallengeInfo | null>;
   getLeague: (opts?: { force?: boolean }) => Promise<LeagueData | null>;
@@ -79,16 +84,17 @@ function normQuest(q: any): Quest {
   };
 }
 
-const ERR_RU: Record<string, string> = {
-  not_enough_coins: 'Не хватает монет — выполни задания дня или выиграй дуэль!',
-  freeze_full: 'Максимум 2 заморозки в запасе',
-  recovery_limit: 'На этой неделе восстановительные дни уже использованы (2 из 2)',
-  already_done: 'Цель дня уже закрыта — ты большой молодец!',
-  already_recovery: 'Сегодня уже лёгкий восстановительный день',
-  chest_not_ready: 'Сундук откроется после 4 активных дней за неделю',
-  chest_already_claimed: 'Сундук на этой неделе уже открыт',
-  challenge_limit: 'Слишком много вызовов за сутки — попробуй позже',
-  'bad duration': 'Слишком быстрый темп — камера перепроверяет честность повторений',
+const ERR_KEYS: Record<string, string> = {
+  not_enough_coins: 'err.not_enough_coins',
+  freeze_full: 'err.freeze_full',
+  recovery_limit: 'err.recovery_limit',
+  already_done: 'err.already_done',
+  already_recovery: 'err.already_recovery',
+  chest_not_ready: 'err.chest_not_ready',
+  chest_already_claimed: 'err.chest_already_claimed',
+  challenge_limit: 'err.challenge_limit',
+  'bad duration': 'err.bad_duration',
+  daily_bot_limit: 'err.daily_bot_limit',
 };
 
 const LEAGUE_CACHE_TTL = 60_000;
@@ -99,6 +105,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [offline, setOffline] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [serverDate, setServerDate] = useState<string | null>(null);
+  const [yesterdayReps, setYesterdayReps] = useState(0);
+  const [achievementStats, setAchievementStats] = useState({ leagueWins: 0, leagueTop3: 0, challengeWins: 0 });
   const [quests, setQuests] = useState<Quest[]>([]);
   const [unlockedAchievements, setUnlockedAchievements] = useState<string[]>([]);
   const [weekActiveDays, setWeekActiveDays] = useState(0);
@@ -123,6 +132,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const leagueInflightRef = useRef<Promise<LeagueData | null> | null>(null);
   const duelHistInflightRef = useRef<Promise<any[]> | null>(null);
   const duelHistoryCacheRef = useRef<{ data: any[]; ts: number } | null>(null);
+  const trackLastSentRef = useRef<Map<string, number>>(new Map());
   const initialStartParamRef = useRef<string | null>(null);
   if (initialStartParamRef.current === null) initialStartParamRef.current = getStartParam();
 
@@ -176,14 +186,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (p) setProfile(p);
   }, []);
 
-  const track = useCallback((_name?: string, _props?: Record<string, unknown>) => {}, []);
+  const track = useCallback((name?: string, props?: Record<string, unknown>) => {
+    try {
+      if (typeof name !== 'string' || !name.trim() || name.length > 40) return;
+      const now = Date.now();
+      const last = trackLastSentRef.current.get(name);
+      if (last !== undefined && now - last < 2000) return;
+      trackLastSentRef.current.set(name, now);
+      if (trackLastSentRef.current.size > 200) {
+        for (const [k, ts] of trackLastSentRef.current) {
+          if (now - ts > 60_000) trackLastSentRef.current.delete(k);
+        }
+      }
+      void apiCall('track_event', { name, props: props || {} }, 8000).catch(() => {});
+    } catch { /* never block UI */ }
+  }, []);
 
   const handleAchievements = useCallback((unlocked?: UnlockedAch[]) => {
     if (!unlocked || !unlocked.length) return;
     setUnlockedAchievements((prev) => Array.from(new Set([...prev, ...unlocked.map((u) => u.code)])));
     setCelebration({
       kind: 'achievements',
-      items: unlocked.map((u) => ({ title: u.title, subtitle: 'Достижение открыто!', coins: u.coins })),
+      items: unlocked.map((u) => ({
+        title: translate('ach.' + u.code + '_t', undefined, u.title),
+        subtitle: translate('store.achUnlocked'),
+        coins: u.coins,
+      })),
     });
   }, []);
 
@@ -197,6 +225,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       setProfile(r.profile);
+      setServerDate(typeof r.serverDate === 'string' ? r.serverDate : null);
+      setYesterdayReps(typeof r.yesterdayReps === 'number' && Number.isFinite(r.yesterdayReps) ? r.yesterdayReps : 0);
+      setAchievementStats({
+        leagueWins: Number(r.achievementStats?.leagueWins) || 0,
+        leagueTop3: Number(r.achievementStats?.leagueTop3) || 0,
+        challengeWins: Number(r.achievementStats?.challengeWins) || 0,
+      });
       setQuests((r.quests || []).map(normQuest));
       setUnlockedAchievements(r.unlockedAchievements || []);
       setWeekActiveDays(r.weekActiveDays || 0);
@@ -239,8 +274,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     try {
       const r = await fn();
       if (!r || r.ok === false) {
-        const code = r?.error || 'network';
-        pushToast(code === 'network' ? translate('common.networkError') : (ERR_RU[code] || translate('common.networkError')), 'warn');
+        const code = typeof r?.error === 'string' ? r.error : 'network';
+        const errKey = code === 'network' ? 'common.networkError' : ERR_KEYS[code];
+        pushToast(errKey ? translate(errKey) : translate('common.error'), 'warn');
         return r || { ok: false };
       }
       applyProfile(r.profile);
@@ -259,7 +295,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const r = await wrapAction(() => apiCall('claim_quest', { code }));
     if (r?.ok) {
       haptic('success');
-      pushToast(`Получено: +${r.xpGained || 0} XP и +${r.coinsGained || 0} монет!`, 'good');
+      pushToast(translate('store.questClaimed', { xp: r.xpGained || 0, coins: r.coinsGained || 0 }), 'good');
       handleAchievements(r.unlocked);
       mascotSay('quest_claim');
       return true;
@@ -270,7 +306,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const buyFreeze = useCallback(async () => {
     const r = await wrapAction(() => apiCall('buy_freeze'));
     if (r?.ok) {
-      pushToast('Заморозка серии куплена — теперь её не страшно пропустить день', 'good');
+      pushToast(translate('store.freezeBought'), 'good');
       return true;
     }
     return false;
@@ -280,7 +316,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const r = await wrapAction(() => apiCall('use_recovery'));
     if (r?.ok) {
       mascotSay('recovery_day');
-      pushToast('Сегодня лёгкий день — серия сохраняется без перегрузки', 'good');
+      pushToast(translate('store.recoveryUsed'), 'good');
       return true;
     }
     return false;
@@ -316,24 +352,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       mascotSay('chest_open');
       setCelebration({
         kind: 'chest',
-        items: [{ title: 'Сундук недели открыт!', subtitle: 'Награда за 4 активных дня недели', coins: r.chest?.coins || 150 }],
+        items: [{ title: translate('store.chestTitle'), subtitle: translate('store.chestSubtitle'), coins: r.chest?.coins || 150 }],
       });
       return r;
     }
     return null;
   }, [wrapAction, mascotSay]);
 
-  const recordWorkout = useCallback(async (args: { exercise: string; reps: number; bestSet: number; durationSec: number; context?: string; challengeCode?: string }, opts?: { silent?: boolean }) => {
+  const recordWorkout = useCallback(async (args: { exercise: string; reps: number; bestSet: number; durationSec: number; context?: string; challengeCode?: string; clientId?: string }, opts?: { silent?: boolean }) => {
     const payload = {
       exercise: args.exercise, reps: args.reps, bestSet: args.bestSet,
       durationSec: args.durationSec, context: args.context || 'free', challengeCode: args.challengeCode || undefined,
+      clientId: args.clientId,
     };
     let r: any;
     if (opts?.silent) {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
       try {
         r = await apiCall('record_workout', payload);
-        if (!r || r.ok === false) return { ok: false } as any;
+        if (!r || r.ok === false) {
+          return {
+            ok: false,
+            error: typeof r?.error === 'string' ? r.error : 'network',
+            status: typeof r?.status === 'number' ? r.status : undefined,
+            permanent: r?.permanent === true,
+          } as any;
+        }
         applyProfile(r.profile);
         if (r.quests) setQuests(r.quests.map(normQuest));
       } catch {
@@ -423,6 +467,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [updateDuelTickets]);
 
+  const createDuelMatch = useCallback(async (args: { ex: string; matchId?: string; sessionId?: string | null; stake?: boolean }) => {
+    try {
+      const r: any = await apiCall('create_duel_match', {
+        ex: args.ex,
+        matchId: args.matchId ?? null,
+        sessionId: args.sessionId ?? null,
+        stake: args.stake !== false,
+      });
+      if (typeof r?.duelTickets === 'number') updateDuelTickets(r.duelTickets);
+      return r;
+    } catch {
+      return { ok: false, error: 'network' };
+    }
+  }, [updateDuelTickets]);
+
+  const joinDuelMatch = useCallback(async (args: { matchId: string; ex?: string; sessionId?: string | null; stake?: boolean }) => {
+    try {
+      const r: any = await apiCall('join_duel_match', {
+        matchId: args.matchId,
+        ...(args.ex ? { ex: args.ex } : {}),
+        sessionId: args.sessionId ?? null,
+        ...(args.stake !== undefined ? { stake: args.stake } : {}),
+      });
+      if (typeof r?.duelTickets === 'number') updateDuelTickets(r.duelTickets);
+      return r;
+    } catch {
+      return { ok: false, error: 'network' };
+    }
+  }, [updateDuelTickets]);
+
   const reportBotDuel = useCallback(async (args: { sessionId: string; ex: string; myScore: number; botScore: number; durationSec: number; surrender?: boolean }) => {
     try {
       const r: any = await apiCall('finish_bot_duel', {
@@ -465,12 +539,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [updateDuelTickets]);
 
-  const reportDuel = useCallback(async (args: { room: string; ex: string; myScore: number; oppScore: number; oppPid?: string | null; submit?: boolean; sessionId?: string | null; settleTimeout?: boolean }) => {
+  const reportDuel = useCallback(async (args: { room: string; ex: string; myScore: number; oppScore: number; oppPid?: string | null; submit?: boolean; sessionId?: string | null; settleTimeout?: boolean; matchId?: string | null; durationSec?: number; surrender?: boolean }) => {
     try {
       const r: any = await apiCall('report_duel', {
         room: args.room, ex: args.ex, myScore: args.myScore, oppScore: args.oppScore,
         oppPid: args.oppPid || null, submit: args.submit !== false,
         sessionId: args.sessionId ?? null, settleTimeout: args.settleTimeout === true,
+        matchId: args.matchId ?? null, durationSec: args.durationSec, surrender: args.surrender === true,
       });
       if (r?.profile) {
         applyProfile(typeof r.duelTickets === 'number' ? { ...r.profile, duelTickets: r.duelTickets } : r.profile);
@@ -499,7 +574,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         opponentId: r.challenge.opponent_id ?? r.challenge.opponentId ?? null,
         createdAt: r.challenge.created_at ?? r.challenge.createdAt ?? new Date().toISOString(),
         expiresAt: r.challenge.expires_at ?? r.challenge.expiresAt ?? new Date(Date.now() + 7 * 86400e3).toISOString(),
-        creatorName: profileRef.current?.displayName || 'Я',
+        creatorName: profileRef.current?.displayName || translate('store.creatorFallback'),
         opponentName: null,
         winnerName: null,
       };
@@ -560,22 +635,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo<StoreShape>(() => ({
     ready, offline, error, isAuthedTg: isTelegram(),
-    profile, quests, unlockedAchievements,
+    profile, serverDate, yesterdayReps, achievementStats, quests, unlockedAchievements,
     weekActiveDays, weekChestReady, weekChestClaimed, weekStart,
     recentWorkouts, challenges, incomingChallenge,
     clearIncomingChallenge: () => setIncomingChallenge(null),
     claimQuest, buyFreeze, useRecovery, calibrate, saveSettings,
     claimChest, recordWorkout, reportDuel, createChallenge, getChallenge, getLeague, duelHistory,
     duelTickets: profile ? (profile.duelTickets ?? 3) : 3,
-    startDuelSession, startDailyBotSession, reportBotDuel, refundDuelTicket, getDuelTickets,
+    startDuelSession, startDailyBotSession, createDuelMatch, joinDuelMatch, reportBotDuel, refundDuelTicket, getDuelTickets,
     refresh, toasts, pushToast, dismissToast, celebration, setCelebration,
     mascotLine, mascotMood, mascotSay, track,
   }), [
-    ready, offline, error, profile, quests, unlockedAchievements,
+    ready, offline, error, profile, serverDate, yesterdayReps, achievementStats, quests, unlockedAchievements,
     weekActiveDays, weekChestReady, weekChestClaimed, weekStart, recentWorkouts, challenges, incomingChallenge,
     claimQuest, buyFreeze, useRecovery, calibrate, saveSettings, claimChest,
     recordWorkout, reportDuel, createChallenge, getChallenge, getLeague, duelHistory,
-    startDuelSession, startDailyBotSession, reportBotDuel, refundDuelTicket, getDuelTickets, refresh,
+    startDuelSession, startDailyBotSession, createDuelMatch, joinDuelMatch, reportBotDuel, refundDuelTicket, getDuelTickets, refresh,
     toasts, pushToast, dismissToast, celebration, mascotLine, mascotMood, mascotSay, track,
   ]);
 

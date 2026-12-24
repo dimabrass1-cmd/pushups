@@ -190,7 +190,11 @@ export function DuelPage({ go }: { go: (to: string) => void }) {
     return name;
   };
 
-  const eloForEx = profile?.elo ?? 1000;
+  const eloForEx = ex === 'push'
+    ? (profile?.eloPush ?? profile?.elo ?? 1000)
+    : ex === 'squat'
+      ? (profile?.eloSquat ?? profile?.elo ?? 1000)
+      : (profile?.eloSitup ?? profile?.elo ?? 1000);
   const tier = eloTier(eloForEx);
 
   const invLink = invCode ? `${BOT_BASE}?startapp=room_${invCode}&mode=fullscreen` : '';

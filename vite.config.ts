@@ -5,7 +5,20 @@ import { resolve } from 'node:path';
 
 export default defineConfig({
   base: './',
-  plugins: [react(), viteSingleFile()],
+  plugins: [
+    react(),
+    viteSingleFile(),
+    {
+      name: 'serve-source-entry-at-root',
+      apply: 'serve',
+      configureServer(server) {
+        server.middlewares.use((req, _res, next) => {
+          if (req.url === '/') req.url = '/app.html';
+          next();
+        });
+      },
+    },
+  ],
   build: {
     target: 'es2020',
     outDir: 'dist',
