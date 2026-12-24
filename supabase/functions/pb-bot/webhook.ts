@@ -52,7 +52,7 @@ export const T: Record<Lang, Record<string, string>> = {
     preErr: "账单无效或已支付。请在应用中重新创建。",
   },
   pt: {
-    welcome: "Olá, {name}! Eu sou o <b>Pickle</b>. Vou contar suas repetições pela câmera, acompanhar sua sequência e torcer por você.\n\nToque no botão abaixo — sua primeira meta já está pronta!",
+    welcome: "Olá, {name}! Eu sou o <b>Pepino</b>. Vou contar suas repetições pela câmera, acompanhar sua sequência e torcer por você.\n\nToque no botão abaixo — sua primeira meta já está pronta!",
     champion: "campeão",
     friend: "Amigo",
     challenge: "💪 <b>{cname}</b> desafiou você!\nResultado a superar: <b>{reps}</b> repetições.\nToque no botão — vou contar cada repetição honesta na câmera.",
@@ -66,7 +66,7 @@ export const T: Record<Lang, Record<string, string>> = {
     preErr: "Cobrança inválida ou já paga. Crie uma nova no aplicativo.",
   },
   es: {
-    welcome: "¡Hola, {name}! Soy <b>Pickle</b>. Contaré tus repeticiones con la cámara, seguiré tu racha y te animaré cuando falte motivación.\n\n¡Toca el botón de abajo — tu primera meta te espera!",
+    welcome: "¡Hola, {name}! Soy <b>Pepino</b>. Contaré tus repeticiones con la cámara, seguiré tu racha y te animaré cuando falte motivación.\n\n¡Toca el botón de abajo — tu primera meta te espera!",
     champion: "campeón",
     friend: "Amigo",
     challenge: "💪 ¡<b>{cname}</b> te desafía!\nMeta a superar: <b>{reps}</b> repeticiones.\nToca el botón — contaré cada repetición honesta con la cámara.",
@@ -80,11 +80,11 @@ export const T: Record<Lang, Record<string, string>> = {
     preErr: "Factura no válida o ya pagada. Crea una nueva en la app.",
   },
   ja: {
-    welcome: "こんにちは、{name}さん！ぼくは<b>ピクルス</b>。カメラで回数を数えて、連続日数を記録し、やる気が出ない時も応援するよ。\n\n下のボタンを押してね — 最初の目標が待っているよ！",
+    welcome: "こんにちは、{name}さん！ぼくは<b>キュウリくん</b>。カメラで回数を数えて、連続日数を記録し、やる気が出ない時も応援するよ。\n\n下のボタンを押してね — 最初の目標が待っているよ！",
     champion: "チャンピオン",
     friend: "友達",
     challenge: "💪 <b>{cname}</b>からの挑戦状！\n目標は <b>{reps}</b> 回。\nボタンを押してね — カメラで正直にカウントするよ。",
-    room: "🔥 Pushup Battle の対決に招待されました！ボタンを押してカメラをオンにし、誰が一番のピクルスか見せつけよう。",
+    room: "🔥 Pushup Battle の対決に招待されました！ボタンを押してカメラをオンにし、誰が一番のキュウリくんか見せつけよう。",
     openBtn: "🥒 Pushup Battle を開く",
     playBtn: "💪 プレイ",
     duelBtn: "⚡ 対決する",
@@ -94,11 +94,11 @@ export const T: Record<Lang, Record<string, string>> = {
     preErr: "請求書が無効か、すでに支払い済みです。アプリで新しく作成してください。",
   },
   ko: {
-    welcome: "안녕하세요, {name}님! 저는 <b>피클</b>이에요. 횟수를 자동으로 세고 연속 기록을 관리하며, 의지가 약해질 때 응원해 줄게요.\n\n아래 버튼을 누르세요 — 첫 번째 목표가 기다리고 있어요!",
+    welcome: "안녕하세요, {name}님! 저는 <b>오이돌이</b>예요. 횟수를 자동으로 세고 연속 기록을 관리하며, 의지가 약해질 때 응원해 줄게요.\n\n아래 버튼을 누르세요 — 첫 번째 목표가 기다리고 있어요!",
     champion: "챔피언",
     friend: "친구",
     challenge: "💪 <b>{cname}</b>님이 도전을 본냈어요!\n이겨야 할 기록: <b>{reps}</b>회.\n버튼을 누르세요 — 카메라로 한 번씩 정확히 세어드릴게요.",
-    room: "🔥 Pushup Battle 결투에 초대됐어요! 버튼을 누르고 카메라를 켜서 최고의 피클이 누군지 보여주세요.",
+    room: "🔥 Pushup Battle 결투에 초대됐어요! 버튼을 누르고 카메라를 켜서 최고의 오이돌이가 누군지 보여주세요.",
     openBtn: "🥒 Pushup Battle 열기",
     playBtn: "💪 플레이",
     duelBtn: "⚡ 결투하기",
@@ -108,11 +108,11 @@ export const T: Record<Lang, Record<string, string>> = {
     preErr: "청구서가 유효하지 않거나 이미 결제되었습니다. 앱에서 새로 만들어 주세요.",
   },
   ar: {
-    welcome: "مرحباً يا {name}! أنا <b>المخلل</b>. سأحسب تكراراتك بالكاميرا وأتابع سلسلتك اليومية وأشجعك عندما ينقص الحماس.\n\nاضغط الزر بالأسفل — هدفك الأول بانتظارك!",
+    welcome: "مرحباً يا {name}! أنا <b>خيارو</b>. سأحسب تكراراتك بالكاميرا وأتابع سلسلتك اليومية وأشجعك عندما ينقص الحماس.\n\nاضغط الزر بالأسفل — هدفك الأول بانتظارك!",
     champion: "البطل",
     friend: "صديق",
     challenge: "💪 <b>{cname}</b> يتحداك!\nالنتيجة المطلوب التغلب عليها: <b>{reps}</b> تكرار.\nاضغط الزر — سأحسب كل تكرار صحيح بالكاميرا.",
-    room: "🔥 تمت دعوتك إلى مبارزة في Pushup Battle! اضغط الزر وشغّل الكاميرا وأثبت من هو المخلل الأول.",
+    room: "🔥 تمت دعوتك إلى مبارزة في Pushup Battle! اضغط الزر وشغّل الكاميرا وأثبت من هو خيارو الأول.",
     openBtn: "🥒 افتح Pushup Battle",
     playBtn: "💪 العب",
     duelBtn: "⚡ ابدأ المبارزة",
@@ -139,19 +139,38 @@ export interface WebhookDeps {
   fetchFn?: typeof fetch;
 }
 
-async function callTelegram(
+export function timeoutSignal(ms: number): AbortSignal {
+  return AbortSignal.timeout(ms);
+}
+
+export async function callTelegram(
   fetchFn: typeof fetch,
   token: string,
   method: string,
   payload: Record<string, unknown>,
+  timeoutMs = 8000,
 ): Promise<boolean> {
   if (!token) return false;
+  const ctrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const res = await fetchFn(`https://api.telegram.org/bot${token}/${method}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        ctrl.abort();
+        const err = new Error('timeout');
+        err.name = 'TimeoutError';
+        reject(err);
+      }, timeoutMs);
     });
+    const res = await Promise.race([
+      fetchFn(`https://api.telegram.org/bot${token}/${method}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+      }),
+      timeoutPromise,
+    ]);
     if (!res.ok) return false;
     let body: any = null;
     try {
@@ -161,8 +180,10 @@ async function callTelegram(
     }
     return body?.ok === true;
   } catch (e) {
-    console.error(`Telegram ${method} failed`, e);
+    console.error(`Telegram ${method} failed`, (e as { name?: string })?.name || 'Error');
     return false;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -223,7 +244,7 @@ export async function handleWebhook(req: Request, deps: WebhookDeps): Promise<Re
         pre_checkout_query_id: pre.id,
         ok: valid,
         ...(valid ? {} : { error_message: T[botLang(pre.from?.language_code)].preErr }),
-      });
+      }, 7000);
       if (!answered) return new Response('error', { status: 500 });
       return new Response('ok');
     }
@@ -238,7 +259,7 @@ export async function handleWebhook(req: Request, deps: WebhookDeps): Promise<Re
           p_tg_id: Number(msg.from.id),
         });
         if (res?.error || res?.data?.ok !== true) {
-          console.error('duel payment credit failed', res?.error || res?.data);
+          console.error('duel payment credit failed', (res?.error as { code?: string })?.code || 'rpc_error');
           return new Response('error', { status: 500 });
         }
         const r = res.data;

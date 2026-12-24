@@ -33,3 +33,7 @@
 - ELO is per exercise: `pb_apply_duel_player` uses `p_ex` (push/squat/situp ratings are separate).
 - Bot duel scores are computed server-side from `bot_schedule` — never trust client-supplied bot results.
 - Offline workouts are idempotent by `(user_id, client_id)` UUID (`clientId`).
+- Economy daily buckets (`duel_tickets_day`, `duel_coins_day`, challenge reward day) use the **UTC day**, never user-editable `profiles.timezone`; free daily bot window is rolling 24h. Do not tie paid-currency caps to editable timezone.
+- Started or opponent-joined PvP matches are NEVER cancelled/refunded by `pb_refund_duel_ticket` (`match_already_started`); refund is only for unjoined `waiting` lobbies, fresh (<45s) paid bot starts, or `pb_cleanup_stale_duels()` (cron-called). One-sided timeout after 65s forfeits to the present reporter; `stake=false` friendly matches never award ELO/XP/coins/streak.
+- One `workout_id` per challenge; max 3 paid challenge bonuses per UTC day per opponent; `challengeEvent` carries granted `coins`/`xp`.
+- Relay rooms allow at most 2 active participants (`room_relay_participants` + advisory lock); clients verify `mid` on relay control messages.

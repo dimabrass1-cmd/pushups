@@ -54,6 +54,17 @@ export function WorkoutResultModal({
   createChallenge, copied, setCopied, calDone, setCalDone, calSaving, setCalSaving, calibrate,
   exNameOf, finalMascot, searchCal, startAnotherSet, onSyncPendingNow, go,
 }: Props) {
+  const challengeEvent = (workoutResult?.challengeEvent ?? null) as
+    | { type?: string; coins?: number; xp?: number }
+    | null;
+  const cappedChallengeReward = Boolean(
+    challengeEvent &&
+    typeof challengeEvent.coins === 'number' &&
+    challengeEvent.coins === 0 &&
+    (challengeEvent.type === 'opponent_win' || challengeEvent.type === 'draw'),
+  );
+  const cappedChallengeXp = typeof challengeEvent?.xp === 'number' && challengeEvent.xp > 0 ? challengeEvent.xp : 0;
+
   return (
     <ModalShell>
       <div style={{ paddingTop: 64, marginBottom: 2 }}>
@@ -89,7 +100,7 @@ export function WorkoutResultModal({
           </div>
 
           {summary.offline && (
-            <div className="card mt12" style={{ padding: 13, textAlign: 'left', background: 'rgba(34,197,94,.10)', borderColor: 'rgba(74,222,128,.38)' }}>
+            <div className="card mt12" style={{ padding: 13, textAlign: 'start', background: 'rgba(34,197,94,.10)', borderColor: 'rgba(74,222,128,.38)' }}>
               <div className="small" style={{ color: '#bbf7d0', lineHeight: 1.4, fontSize: 12.5 }}>
                 {tr('train.offlineQueueMsg')}
               </div>
@@ -104,7 +115,7 @@ export function WorkoutResultModal({
           )}
 
           {(workoutResult || mainQuest) && (
-            <div className="card mt12" style={{ textAlign: 'left', padding: 14, background: 'rgba(255,255,255,.03)' }}>
+            <div className="card mt12" style={{ textAlign: 'start', padding: 14, background: 'rgba(255,255,255,.03)' }}>
               <div className="row between small">
                 <span className="bold">{tr('train.streakDaysLabel', { n: workoutResult?.profile?.streakCurrent ?? profile?.streakCurrent ?? 0 })}</span>
                 {workoutResult?.streakToday && <span className="chip chip-green">{tr('train.streakSaved')}</span>}
@@ -135,7 +146,15 @@ export function WorkoutResultModal({
             <div className="card mt12" style={{ padding: 14, background: summary.reps > targetReps ? 'rgba(34,197,94,.12)' : 'rgba(251,191,36,.08)' }}>
               <div className="bold" style={{ fontSize: 16 }}>{tr('auto.train.challengeScoreLine', { my: summary.reps, name: challenge?.creatorName || tr('auto.train.friendFallback', undefined, 'друга'), target: targetReps }, 'Ты: {my} · Результат {name}: {target}')}</div>
               {summary.reps > targetReps ? (
-                <div className="small mt8" style={{ color: '#86efac' }}>{tr('auto.train.challengeWinReward', undefined, 'Победа в вызове! +60 монет и +50 XP (начисляются на сервере)')}</div>
+                cappedChallengeReward ? (
+                  <div className="small mt8" style={{ color: '#86efac' }}>
+                    {cappedChallengeXp > 0
+                      ? `+${cappedChallengeXp} XP`
+                      : tr('auto.train.challengeWinTitle', undefined, 'Победа в вызове!')}
+                  </div>
+                ) : (
+                  <div className="small mt8" style={{ color: '#86efac' }}>{tr('auto.train.challengeWinReward', undefined, 'Победа в вызове! +60 монет и +50 XP (начисляются на сервере)')}</div>
+                )
               ) : summary.reps === targetReps ? (
                 <div className="small mt8" style={{ color: '#fde68a' }}>{tr('auto.train.challengeDrawHint', undefined, 'Ничья! Чтобы победить, нужно хотя бы одно повторение больше.')}</div>
               ) : (
@@ -145,7 +164,7 @@ export function WorkoutResultModal({
           )}
 
           {mode !== 'challenge' && workoutResult?.workoutId && (
-            <div className="card mt12" style={{ textAlign: 'left', padding: 14, borderColor: 'rgba(74,222,128,.45)', background: 'rgba(34,197,94,.08)' }}>
+            <div className="card mt12" style={{ textAlign: 'start', padding: 14, borderColor: 'rgba(74,222,128,.45)', background: 'rgba(34,197,94,.08)' }}>
               {!createdChallenge ? (
                 <button
                   className="btn btn-primary btn-block"
@@ -186,7 +205,7 @@ export function WorkoutResultModal({
             </div>
           )}
 
-          <details className="mt12" style={{ textAlign: 'left' }} open={searchCal === '1' ? true : undefined}>
+          <details className="mt12" style={{ textAlign: 'start' }} open={searchCal === '1' ? true : undefined}>
             <summary style={{ cursor: 'pointer', textAlign: 'center', fontSize: 12.5, color: '#94a3b8', fontWeight: 700, padding: '6px 0' }}>
               {tr('train.detailsShareCal')}
             </summary>

@@ -236,7 +236,7 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
               justifyContent: 'space-between', gap: 10,
             }}
           >
-            <div style={{ minWidth: 0, textAlign: 'left' }}>
+            <div style={{ minWidth: 0, textAlign: 'start' }}>
               <div className="bold" style={{ fontSize: 17 }}>+5</div>
               <div className="small muted" style={{ marginTop: 2 }}>{tr('tickets.pack5Sub')}</div>
             </div>
@@ -259,7 +259,7 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
               display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
             }}
           >
-            <div style={{ minWidth: 0, textAlign: 'left' }}>
+            <div style={{ minWidth: 0, textAlign: 'start' }}>
               <div className="row" style={{ gap: 8, alignItems: 'center' }}>
                 <span className="bold" style={{ fontSize: 17 }}>+15</span>
                 <span className="chip chip-green" style={{ fontSize: 11, padding: '2px 8px' }}>{tr('tickets.bestValue')}</span>

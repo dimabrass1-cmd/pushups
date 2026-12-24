@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState } from 'react';
 import { ru } from './locales/ru';
 
 export type LangCode = 'ru' | 'en' | 'zh' | 'pt' | 'es' | 'ja' | 'ko' | 'ar';
@@ -114,7 +114,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     return l;
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     activeLang = lang;
     try { localStorage.setItem('pb_lang', lang); } catch {}
     if (typeof document !== 'undefined') {

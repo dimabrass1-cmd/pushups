@@ -77,7 +77,7 @@ function Toggle({ checked, disabled, onChange, label }: {
 }
 
 export function ProfilePage({ go, search }: { go: (to: string) => void; search?: Record<string, string> }) {
-  const { t: tr, lang, setLang } = useI18n();
+  const { t: tr, lang, setLang, isRtl } = useI18n();
   const {
     ready, profile, saveSettings, calibrate, pushToast, refresh, recentWorkouts,
     unlockedAchievements, weekActiveDays, achievementStats,
@@ -261,7 +261,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
             <div className="muted small">{dateStr}</div>
           </div>
         </div>
-        <div style={{ textAlign: 'right' }}>
+        <div style={{ textAlign: 'end' }}>
           <div className="bold" style={{ color: '#4ade80' }}>{tr('auto.profile.repsShort', { n: w.reps }, '{n} повт.')}</div>
           <div className="muted small">{tr('auto.profile.bestSetLabel', { n: w.best_set }, 'лучшая серия {n}')}</div>
         </div>
@@ -310,7 +310,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
                 <span className="chip chip-gold">💰 {profile.coins}</span>
                 <span className="small muted">{tr('profile.coinsTitle')}</span>
               </div>
-              <div className="muted small mt8" style={{ textAlign: 'left' }}>
+              <div className="muted small mt8" style={{ textAlign: 'start' }}>
                 {tr('profile.coinsNote')}
               </div>
             </div>
@@ -638,20 +638,20 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
             <button
               type="button"
               className="list-row"
-              style={{ width: '100%', background: 'none', border: 0, color: 'inherit', cursor: 'pointer', textAlign: 'left' }}
+              style={{ width: '100%', background: 'none', border: 0, color: 'inherit', cursor: 'pointer', textAlign: 'start' }}
               onClick={() => go('/privacy')}
             >
               <span className="bold small">{tr('profile.privacyPolicy')}</span>
-              <span className="muted">›</span>
+              <span className="muted">{isRtl ? '‹' : '›'}</span>
             </button>
             <button
               type="button"
               className="list-row"
-              style={{ width: '100%', background: 'none', border: 0, color: 'inherit', cursor: 'pointer', textAlign: 'left' }}
+              style={{ width: '100%', background: 'none', border: 0, color: 'inherit', cursor: 'pointer', textAlign: 'start' }}
               onClick={() => go('/terms')}
             >
               <span className="bold small">{tr('profile.terms')}</span>
-              <span className="muted">›</span>
+              <span className="muted">{isRtl ? '‹' : '›'}</span>
             </button>
             <p className="muted small" style={{ margin: '10px 0 6px', lineHeight: 1.4 }}>
               {tr('profile.privacyNote')}

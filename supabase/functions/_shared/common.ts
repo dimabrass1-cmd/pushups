@@ -37,10 +37,13 @@ export function esc(s: unknown): string {
 export async function sendTg(chatId: number, text: string, keyboard?: Array<Array<Record<string, unknown>>>): Promise<{ ok: boolean; blocked: boolean }> {
   const token = await getSecret('bot_token');
   if (!token) return { ok: false, blocked: false };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
   try {
     const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: ctrl.signal,
       body: JSON.stringify({
         chat_id: chatId,
         text,
@@ -52,8 +55,11 @@ export async function sendTg(chatId: number, text: string, keyboard?: Array<Arra
     const j = await res.json().catch(() => ({}));
     const blocked = res.status === 403 || (res.status === 400 && /chat not found|user is deactivated/i.test(String(j?.description || '')));
     return { ok: !!j.ok, blocked };
-  } catch {
+  } catch (e) {
+    console.error('sendTg failed', (e as { name?: string })?.name || 'Error');
     return { ok: false, blocked: false };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

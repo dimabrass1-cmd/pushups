@@ -4,6 +4,14 @@ import * as esbuild from 'esbuild';
 
 const UID = 'aaaaaaaa-1111-4111-8111-111111111111';
 let serveHandler;
+let bundleCode = '';
+let importNonce = 0;
+async function freshHandler() {
+  serveHandler = undefined;
+  const code = bundleCode + '#fresh' + (++importNonce);
+  await import(`data:text/javascript;base64,${code}`);
+  return serveHandler;
+}
 let rpcCalls = [];
 let rpcResults = {};
 let invoiceRow = null;
@@ -82,8 +90,8 @@ before(async () => {
     env: { get: () => 'test-value' },
     serve: (fn) => { serveHandler = fn; },
   };
-  const code = Buffer.from(out.outputFiles[0].contents).toString('base64');
-  await import(`data:text/javascript;base64,${code}`);
+  bundleCode = Buffer.from(out.outputFiles[0].contents).toString('base64');
+  await import(`data:text/javascript;base64,${bundleCode}`);
 });
 
 function req(action, body = {}) {
@@ -163,14 +171,17 @@ test('get_duel_invoice_status filters by authenticated user and reports invoice 
   assert.equal(bad.status, 400);
 });
 
-test('record_workout logs invalid requests to anticheat_events and still returns 400 without RPC', async () => {
+test('record_workout logs invalid requests to anticheat_events (throttled at 5/min per uid) and always returns 400 without RPC', async () => {
+  const handler = await freshHandler();
   insertedFlags = [];
   rpcCalls = [];
-  const res = await serveHandler(req('record_workout', { exercise: 'push', reps: -5, bestSet: 1, durationSec: 20 }));
-  assert.equal(res.status, 400);
-  assert.equal((await res.json()).error, 'bad reps');
+  for (let i = 0; i < 7; i++) {
+    const res = await handler(req('record_workout', { exercise: 'push', reps: -5, bestSet: 1, durationSec: 20 }));
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error, 'bad reps');
+  }
   assert.equal(rpcCalls.filter((c) => c.fn === 'pb_record_workout').length, 0);
-  assert.equal(insertedFlags.length, 1);
+  assert.equal(insertedFlags.length, 5);
   assert.equal(insertedFlags[0].user_id, UID);
   assert.equal(insertedFlags[0].kind, 'invalid_workout_request');
   assert.equal(insertedFlags[0].reps, -5);

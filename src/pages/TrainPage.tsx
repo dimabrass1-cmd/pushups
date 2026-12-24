@@ -6,7 +6,12 @@ import { RepEngine } from '../pose/engine.mjs';
 import { HINT_TEXTS, eloTier } from '../game/config.mjs';
 import { Mascot } from '../game/mascot';
 import { useStore } from '../lib/store';
-import { haptic, shareUrl, copyText, tgUserName } from '../lib/telegram';
+import { haptic, shareUrl, copyText, tgUserName, getInitData } from '../lib/telegram';
+import { SUPABASE_URL } from '../lib/env';
+import {
+  buildLeaverSurrenderPayload, createTrackEndedHandler, isAllowedRelayControlMessage,
+  shouldRefundOnPollError, shouldRetryReportOnError, shouldSendLeaverSurrender,
+} from '../lib/matchExit';
 import type { ChallengeInfo, Quest, WorkoutResult } from '../lib/types';
 import { getSharedLandmarker, preloadPoseModel } from '../lib/posePreload';
 import { clearRejectedWorkouts, getPendingWorkouts, getRejectedWorkouts } from '../lib/pendingWorkouts';
@@ -39,12 +44,12 @@ import { DuelResultModal } from '../components/train/DuelResultModal';
 import { sanitizePeerAvatarUrl } from '../lib/avatarUrl';
 
 export function TrainPage({ search, go }: { search: Record<string, string>; go: (to: string) => void }) {
-  const { t: tr } = useI18n();
+  const { t: tr, isRtl } = useI18n();
   const trRef = useRef(tr);
   trRef.current = tr;
   const {
     profile, quests, challenges, getChallenge, recordWorkout, reportDuel, createChallenge, claimQuest, calibrate, mascotSay, track, pushToast,
-    duelTickets, startDuelSession, startDailyBotSession, createDuelMatch, joinDuelMatch, reportBotDuel, refundDuelTicket,
+    duelTickets, startDuelSession, startDailyBotSession, createDuelMatch, joinDuelMatch, reportBotDuel, refundDuelTicket, getDuelTickets,
   } = useStore();
   const challengesLiveRef = useRef(challenges);
   challengesLiveRef.current = challenges;
@@ -143,6 +148,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const bgVideoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const camTrackCleanupRef = useRef<Array<() => void>>([]);
+  const lastPlayAttemptRef = useRef(0);
   const landmarkerRef = useRef<PoseLandmarker | null>(null);
   const rafRef = useRef<number | null>(null);
   const loopRunningRef = useRef(false);
@@ -217,6 +224,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const ticketSessionIdRef = useRef<string | null>(null);
   const ticketSessionPromiseRef = useRef<Promise<any> | null>(null);
   const duelMatchIdRef = useRef<string | null>(null);
+  const leaverSentRef = useRef(false);
   const duelMatchPromiseRef = useRef<{ key: string; promise: Promise<any> } | null>(null);
   const roundStartInflightRef = useRef(false);
   const roundStartSeqRef = useRef(0);
@@ -369,9 +377,18 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     rafRef.current = null;
   }, []);
 
+  const clearCamTrackListeners = useCallback(() => {
+    const cleanups = camTrackCleanupRef.current;
+    camTrackCleanupRef.current = [];
+    for (const cleanup of cleanups) {
+      try { cleanup(); } catch { /* ignore */ }
+    }
+  }, []);
+
   const stopCamera = useCallback(() => {
     camStartAbortRef.current?.abort();
     camStartAbortRef.current = null;
+    clearCamTrackListeners();
     stopLoop();
     cameraOnRef.current = false;
     setCameraOn(false);
@@ -389,7 +406,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       const ctx = c.getContext('2d');
       if (ctx) ctx.clearRect(0, 0, c.width, c.height);
     }
-  }, [stopLoop]);
+  }, [clearCamTrackListeners, stopLoop]);
 
   const ensureLandmarker = useCallback((): Promise<PoseLandmarker> => {
     if (landmarkerRef.current) return Promise.resolve(landmarkerRef.current);
@@ -400,94 +417,101 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   }, []);
 
   const loopBody = useCallback((nowPerf: number) => {
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    const lmEngine = landmarkerRef.current;
+    try {
+      const video = videoRef.current;
+      const canvas = canvasRef.current;
+      const lmEngine = landmarkerRef.current;
 
-    if (video && canvas) {
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const bw = Math.max(1, Math.round(video.clientWidth * dpr));
-      const bh = Math.max(1, Math.round(video.clientHeight * dpr));
-      if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
-    }
+      if (video && canvas) {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const bw = Math.max(1, Math.round(video.clientWidth * dpr));
+        const bh = Math.max(1, Math.round(video.clientHeight * dpr));
+        if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
+      }
 
-    roundTickRef.current(nowPerf);
+      roundTickRef.current(nowPerf);
 
-    if (video && canvas && lmEngine && video.readyState >= 2 && !inFlightRef.current) {
-      if (video.currentTime !== lastVideoTimeRef.current) {
-        lastVideoTimeRef.current = video.currentTime;
-        const ts = performance.now();
-        tsRef.current = Math.max(tsRef.current + 1, ts);
-        inFlightRef.current = true;
-        let res: DetectResult | null = null;
-        try {
-          res = lmEngine.detectForVideo(video, tsRef.current) as unknown as DetectResult;
-        } catch { res = null; } finally {
-          inFlightRef.current = false;
-        }
-        const lm = res?.landmarks?.[0] || null;
-        const world = res?.worldLandmarks?.[0] || null;
-        latestLmRef.current = lm;
+      if (video && cameraOnRef.current && video.paused && nowPerf - lastPlayAttemptRef.current > 1500) {
+        lastPlayAttemptRef.current = nowPerf;
+        void video.play().catch(() => {});
+      }
 
-        const phaseNow = roundPhaseRef.current;
-        const duelLike = modeRef.current === 'duel' || modeRef.current === 'ranked';
-        const canFeedEngine = !finishOpenRef.current && (
-          duelLike
-            ? phaseNow === 'active' && nowPerf >= roundStartPerfRef.current && nowPerf < roundEndPerfRef.current
-            : true
-        );
-
-        if (canFeedEngine && engineRef.current) {
+      if (video && canvas && lmEngine && video.readyState >= 2 && !inFlightRef.current) {
+        if (video.currentTime !== lastVideoTimeRef.current) {
+          lastVideoTimeRef.current = video.currentTime;
+          const ts = performance.now();
+          tsRef.current = Math.max(tsRef.current + 1, ts);
+          inFlightRef.current = true;
+          let res: DetectResult | null = null;
           try {
-            const aspect = video.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : 3 / 4;
-            const out = engineRef.current.pushFrame(lm, lm ? (world || lm) : null, tsRef.current, aspect) as any;
-            const engReps = Number(out.reps) || 0;
-            const curSet = Number(out.curSet) || 0;
-            if (engReps > prevEngineRepsRef.current) {
-              prevEngineRepsRef.current = engReps;
-              myRepsRef.current = engReps;
-              if (!startedAtRef.current) startedAtRef.current = Date.now();
-              playTone(880, 1180, 0.08, 0.18);
-              haptic('light');
-              if (curSet < prevCurSetRef.current) milestonesRef.current = new Set();
-              prevCurSetRef.current = curSet;
-              for (const m of MILESTONES) {
-                if (curSet >= m && !milestonesRef.current.has(m)) {
-                  milestonesRef.current.add(m);
-                  setStatusText(trRef.current('auto.train.milestoneInRow', { n: m }, 'Уже {n} подряд!'));
+            res = lmEngine.detectForVideo(video, tsRef.current) as unknown as DetectResult;
+          } catch { res = null; } finally {
+            inFlightRef.current = false;
+          }
+          const lm = res?.landmarks?.[0] || null;
+          const world = res?.worldLandmarks?.[0] || null;
+          latestLmRef.current = lm;
+
+          const phaseNow = roundPhaseRef.current;
+          const duelLike = modeRef.current === 'duel' || modeRef.current === 'ranked';
+          const canFeedEngine = !finishOpenRef.current && (
+            duelLike
+              ? phaseNow === 'active' && nowPerf >= roundStartPerfRef.current && nowPerf < roundEndPerfRef.current
+              : true
+          );
+
+          if (canFeedEngine && engineRef.current) {
+            try {
+              const aspect = video.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : 3 / 4;
+              const out = engineRef.current.pushFrame(lm, lm ? (world || lm) : null, tsRef.current, aspect) as any;
+              const engReps = Number(out.reps) || 0;
+              const curSet = Number(out.curSet) || 0;
+              if (engReps > prevEngineRepsRef.current) {
+                prevEngineRepsRef.current = engReps;
+                myRepsRef.current = engReps;
+                if (!startedAtRef.current) startedAtRef.current = Date.now();
+                playTone(880, 1180, 0.08, 0.18);
+                haptic('light');
+                if (curSet < prevCurSetRef.current) milestonesRef.current = new Set();
+                prevCurSetRef.current = curSet;
+                for (const m of MILESTONES) {
+                  if (curSet >= m && !milestonesRef.current.has(m)) {
+                    milestonesRef.current.add(m);
+                    setStatusText(trRef.current('auto.train.milestoneInRow', { n: m }, 'Уже {n} подряд!'));
+                  }
                 }
+                if (duelLike && roundPhaseRef.current === 'active') sendPeer({ t: 'n', n: engReps });
               }
-              if (duelLike && roundPhaseRef.current === 'active') sendPeer({ t: 'n', n: engReps });
-            }
-            pushHud({
-              reps: engReps,
-              bestSet: Number(out.bestSet) || 0,
-              curSet,
-              qualityPct: Number(out.qualityPct) || 0,
-              depthPct: Number(out.depthPct) || 0,
-              phase: String(out.phase || 'up'),
-              ready: Boolean(out.ready),
-              formOk: out.formOk !== false,
-              formIssue: out.formIssue ? String(out.formIssue) : null,
-              hintKey: String(out.hintKey || 'hold_still'),
-            });
-          } catch { /* keep loop alive on a bad frame */ }
+              pushHud({
+                reps: engReps,
+                bestSet: Number(out.bestSet) || 0,
+                curSet,
+                qualityPct: Number(out.qualityPct) || 0,
+                depthPct: Number(out.depthPct) || 0,
+                phase: String(out.phase || 'up'),
+                ready: Boolean(out.ready),
+                formOk: out.formOk !== false,
+                formIssue: out.formIssue ? String(out.formIssue) : null,
+                hintKey: String(out.hintKey || 'hold_still'),
+              });
+            } catch { /* keep loop alive on a bad frame */ }
+          }
+        }
+
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const showIssue = roundPhaseRef.current === 'active' || !duelLikeForCanvas(modeRef.current);
+          drawPose(
+            ctx, canvas, latestLmRef.current, video.videoWidth, video.videoHeight,
+            showIssue ? hudCacheRef.current.formOk : true,
+            showIssue ? hudCacheRef.current.formIssue : null,
+            'contain',
+          );
         }
       }
-
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        const showIssue = roundPhaseRef.current === 'active' || !duelLikeForCanvas(modeRef.current);
-        drawPose(
-          ctx, canvas, latestLmRef.current, video.videoWidth, video.videoHeight,
-          showIssue ? hudCacheRef.current.formOk : true,
-          showIssue ? hudCacheRef.current.formIssue : null,
-          'contain',
-        );
-      }
+    } finally {
+      if (loopRunningRef.current) rafRef.current = requestAnimationFrame((t) => loopBody(t));
     }
-
-    if (loopRunningRef.current) rafRef.current = requestAnimationFrame((t) => loopBody(t));
   }, [playTone, pushHud, sendPeer]);
 
   const startLoop = useCallback(() => {
@@ -529,7 +553,22 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         if (streamRef.current === stream) streamRef.current = null;
         return false;
       }
+      clearCamTrackListeners();
       streamRef.current = stream;
+      for (const trackItem of stream.getVideoTracks()) {
+        const onEnded = createTrackEndedHandler({
+          isActive: () => !unmountedRef.current && !userStoppedCamRef.current && streamRef.current === stream,
+          onStop: () => { stopCamera(); },
+          onError: () => { setCamError(camErrorText({ name: 'NotReadableError' }, trRef.current)); },
+        });
+        if (typeof trackItem.addEventListener === 'function') {
+          trackItem.addEventListener('ended', onEnded);
+          camTrackCleanupRef.current.push(() => trackItem.removeEventListener('ended', onEnded));
+        } else {
+          trackItem.onended = onEnded;
+          camTrackCleanupRef.current.push(() => { if (trackItem.onended === onEnded) trackItem.onended = null; });
+        }
+      }
       const video = videoRef.current;
       if (!video) throw new Error('no_video_element');
       video.srcObject = stream;
@@ -547,6 +586,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     } catch (err) {
       const wasAborted = controller.signal.aborted;
       controller.abort();
+      clearCamTrackListeners();
       if (streamPromise) void streamPromise.then((s) => stopMediaStream(s), () => {});
       stopMediaStream(acquired);
       const aborted = wasAborted || (err as any)?.name === 'AbortError';
@@ -565,7 +605,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     } finally {
       if (camStartAbortRef.current === controller) camStartAbortRef.current = null;
     }
-  }, [ensureLandmarker, startLoop, track, unlockAudio]);
+  }, [clearCamTrackListeners, ensureLandmarker, startLoop, stopCamera, track, unlockAudio]);
 
   useEffect(() => { if (!cameraOn) pushHud({ ...hudCacheRef.current, hintKey: hudCacheRef.current.reps ? hudCacheRef.current.hintKey : 'start_cam' }); }, [cameraOn, pushHud]);
 
@@ -1035,7 +1075,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
     sendPeer({
       t: 'hi',
-      name: profileRef.current?.displayName || tgUserName() || 'Игрок',
+      name: profileRef.current?.displayName || tgUserName() || trRef.current('auto.train.athleteDefault', undefined, 'Спортсмен'),
       r: myEloRef.current,
       pid: profileRef.current?.id || null,
       room: sanitizeRoomKey('goypadal-' + roomCodeRef.current),
@@ -1165,6 +1205,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       oppRepsRef.current = 0;
       oppFinishedRef.current = false;
       roundFinalizedRef.current = false;
+      leaverSentRef.current = false;
       duelSettledRef.current = false;
       pollDuelNowRef.current = null;
       roundWorkoutSentRef.current = false;
@@ -1489,16 +1530,43 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         void runCheck();
       }, delay);
     };
+    let deadlineInFlight = false;
+    const handlePollDeadline = async (): Promise<void> => {
+      if (deadlineInFlight || duelSettledRef.current || !isCurrentRound()) return;
+      deadlineInFlight = true;
+      const phaseStarted = Boolean(
+        duelMatchIdRef.current &&
+        (startedAtRef.current || activeStartPerfRef.current || roundPhaseRef.current === 'active' || roundPhaseRef.current === 'finished')
+      );
+      if (shouldRefundOnPollError(phaseStarted)) {
+        failWithRefund();
+        return;
+      }
+      try {
+        const r: any = await reportDuel({
+          ...args, myScore, oppScore: oppRepsRef.current, submit: true, settleTimeout: true, surrender: false,
+        });
+        if (applyServer(r)) return;
+      } catch {
+        // fall through to localized pending status below
+      }
+      if (!isCurrentRound() || duelSettledRef.current) return;
+      duelSettledRef.current = true;
+      pollDuelNowRef.current = null;
+      clearEloPoll();
+      setDuelResult((prev) => prev ? { ...prev, eloPending: false, eloFailed: true } : prev);
+      void getDuelTickets();
+    };
     const runCheck = async (): Promise<void> => {
       if (pollInFlight || duelSettledRef.current || !isCurrentRound()) return;
       if (eloPollRef.current) { clearTimeout(eloPollRef.current); eloPollRef.current = null; }
-      if (performance.now() >= pollDeadlinePerf) { failWithRefund(); return; }
+      if (performance.now() >= pollDeadlinePerf) { void handlePollDeadline(); return; }
       pollInFlight = true;
       try {
         const r: any = await reportDuel({ ...args, myScore, oppScore: oppRepsRef.current, submit: submitOnPoll });
         if (applyServer(r)) return;
-        if (r && r.error && r.error !== 'network' && r.error !== 'timeout') {
-          failWithRefund();
+        if (r?.error && !shouldRetryReportOnError(r.error)) {
+          await handlePollDeadline();
           return;
         }
       } catch {
@@ -1507,7 +1575,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         pollInFlight = false;
       }
       if (!isCurrentRound() || duelSettledRef.current) return;
-      if (performance.now() >= pollDeadlinePerf) { failWithRefund(); return; }
+      if (performance.now() >= pollDeadlinePerf) { void handlePollDeadline(); return; }
       scheduleNext(2500);
     };
     pollDuelNowRef.current = () => { void runCheck(); };
@@ -1528,6 +1596,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       }
     } else if (!raw || typeof raw !== 'object' || connRef.current !== conn) return;
     const e = raw as Record<string, any>;
+    if (conn === null && !isAllowedRelayControlMessage(String(e.t || ''), e.mid, duelMatchIdRef.current)) return;
     switch (e.t) {
       case 'hi': {
         setOppName(String(e.name || '').slice(0, 24));
@@ -2098,6 +2167,45 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     if (!cameraOnRef.current) void startCamera();
   };
 
+  const sendLeaverSurrenderKeepalive = useCallback((): boolean => {
+    if (botMatchRef.current || leaverSentRef.current) return false;
+    if (!shouldSendLeaverSurrender({
+      mode: modeRef.current,
+      roundPhase: roundPhaseRef.current,
+      alreadyFinalized: roundFinalizedRef.current,
+      duelMatchId: duelMatchIdRef.current,
+      matchBoundOrStarted: Boolean(matchBoundPerfRef.current || activeStartPerfRef.current || startedAtRef.current),
+    })) return false;
+    const body = buildLeaverSurrenderPayload({
+      matchId: duelMatchIdRef.current,
+      myScore: myRepsRef.current,
+      oppScore: oppRepsRef.current,
+      durationSec: activeStartPerfRef.current ? Math.max(0, (performance.now() - activeStartPerfRef.current) / 1000) : 0,
+      initData: getInitData(),
+    });
+    if (!body) return false;
+    leaverSentRef.current = true;
+    try {
+      void fetch(`${SUPABASE_URL}/functions/v1/pb-api`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify(body),
+        keepalive: true,
+      }).catch(() => {});
+    } catch { /* best effort */ }
+    return true;
+  }, []);
+
+  useEffect(() => {
+    const onPageExit = () => { sendLeaverSurrenderKeepalive(); };
+    window.addEventListener('pagehide', onPageExit);
+    window.addEventListener('beforeunload', onPageExit);
+    return () => {
+      window.removeEventListener('pagehide', onPageExit);
+      window.removeEventListener('beforeunload', onPageExit);
+    };
+  }, [sendLeaverSurrenderKeepalive]);
+
   const handleBack = () => {
     if (roundPhase === 'countdown' || roundPhase === 'active') {
       if (!backConfirm) {
@@ -2106,6 +2214,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         backTimerRef.current = setTimeout(() => setBackConfirm(false), 4500);
         return;
       }
+      if (roundPhase === 'active' && mode === 'ranked') sendLeaverSurrenderKeepalive();
       if (connRef.current?.open) sendPeer({ t: 'surrender', n: myRepsRef.current });
     }
     searchCancelRef.current = true;
@@ -2117,9 +2226,11 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   // Full unmount cleanup — camera tracks, RAF, peers, timers (speech/audio cleaned up in useAudioFeedback, shared model stays alive)
   useEffect(() => {
     return () => {
+      sendLeaverSurrenderKeepalive();
       unmountedRef.current = true;
       camStartAbortRef.current?.abort();
       camStartAbortRef.current = null;
+      clearCamTrackListeners();
       searchCancelRef.current = true;
       loopRunningRef.current = false;
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
@@ -2653,7 +2764,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         {/* Duel scoreboard card (outside mirror wrapper) */}
         {duelHudVisible && (
           <div ref={duelHudRef} style={{ position: 'absolute', top: duelFullscreenCam ? 'calc(max(8px, var(--tg-top-inset, 0px)) + 56px)' : 10, left: 10, right: 10, maxWidth: 520, marginLeft: 'auto', marginRight: 'auto', zIndex: 4, pointerEvents: 'none', background: 'rgba(20,22,31,.95)', borderRadius: 24, border: '1px solid rgba(255,255,255,.09)', padding: '10px 14px 12px', boxShadow: '0 10px 28px rgba(0,0,0,.42)' }}>
-            <div style={{ textAlign: 'center', textTransform: 'uppercase', letterSpacing: '.14em', fontSize: 11, fontWeight: 700, color: '#9ca3af' }}>
+            <div style={{ textAlign: 'center', textTransform: 'uppercase', letterSpacing: isRtl ? 0 : '.14em', fontSize: 11, fontWeight: 700, color: '#9ca3af' }}>
               {mode === 'ranked' ? titleByMode.ranked : titleByMode.duel}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 8 }}>

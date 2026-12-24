@@ -95,6 +95,10 @@ const ERR_KEYS: Record<string, string> = {
   challenge_limit: 'err.challenge_limit',
   'bad duration': 'err.bad_duration',
   daily_bot_limit: 'err.daily_bot_limit',
+  match_already_started: 'common.error',
+  session_already_used: 'common.error',
+  workout_already_challenged: 'err.challenge_limit',
+  bot_session_expired_refund: 'common.error',
 };
 
 const LEAGUE_CACHE_TTL = 60_000;

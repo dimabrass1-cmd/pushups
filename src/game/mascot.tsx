@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { translate } from '../lib/i18n';
 import type { MascotProps } from './mascotTypes';
 import './mascot.css';
 
@@ -32,7 +33,7 @@ export function Mascot(props: MascotProps): JSX.Element {
           if (e.animationName === 'mascot-pop') setPopping(false);
         }}
       >
-        <img className="mascot-base" src="./img/icon.png" alt="Огурчик" draggable={false} />
+        <img className="mascot-base" src="./img/icon.png" alt={translate('celebration.imageAlt', undefined, 'Огурчик празднует')} draggable={false} />
       </div>
     </div>
   );

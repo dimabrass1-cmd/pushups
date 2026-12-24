@@ -189,7 +189,7 @@ test('bot finish computes botScore from server schedule, ignores forged botScore
   await assert.rejects(() => call('pb_finish_bot_duel', [u, sid2, 'push', 200, 0, 60, false]), /bad result/);
 });
 
-test('payment credit is idempotent per charge_id, allows two distinct charges on one invoice, rejects wrong payer/reuse', async () => {
+test('payment credit is idempotent per invoice payload, rejects second charge on paid invoice, wrong payer/reuse', async () => {
   const u = await newUser('pay', { tickets: 3 });
   const p = (await profile(u)).telegram_id;
   await rows("INSERT INTO duel_invoices (payload, user_id, tickets, stars) VALUES ('duel_pay_test_a', $1, 5, 50), ('duel_pay_test_b', $1, 15, 120), ('duel_pay_test_c', $1, 5, 50)", [u]);
@@ -216,21 +216,21 @@ test('payment credit is idempotent per charge_id, allows two distinct charges on
 
   const second = await call('pb_credit_duel_payment', ['duel_pay_test_a', 'charge_second_67890', p]);
   assert.equal(second.ok, true);
-  assert.ok(!second.already);
+  assert.equal(second.already, true);
   assert.equal(second.tickets, 5);
-  assert.equal(second.duelTickets, 13);
+  assert.equal(second.duelTickets, 8);
 
   const secondReplay = await call('pb_credit_duel_payment', ['duel_pay_test_a', 'charge_second_67890', p]);
   assert.equal(secondReplay.ok, true);
   assert.equal(secondReplay.already, true);
-  assert.equal(secondReplay.duelTickets, 13);
-  assert.equal((await profile(u)).duel_tickets, 13);
+  assert.equal(secondReplay.duelTickets, 8);
+  assert.equal((await profile(u)).duel_tickets, 8);
 
   const invRow = (await rows("SELECT charge_id, paid_at IS NOT NULL AS paid FROM duel_invoices WHERE payload = 'duel_pay_test_a'"))[0];
   assert.equal(invRow.charge_id, 'charge_test_12345');
   assert.equal(invRow.paid, true);
   const ledgerA = await rows("SELECT charge_id FROM duel_payment_credits WHERE payload = 'duel_pay_test_a' ORDER BY charge_id");
-  assert.deepEqual(ledgerA.map((r) => r.charge_id), ['charge_second_67890', 'charge_test_12345']);
+  assert.deepEqual(ledgerA.map((r) => r.charge_id), ['charge_test_12345']);
 
   const wrongPayer = await call('pb_credit_duel_payment', ['duel_pay_test_b', 'charge_other_9999', Number(p) + 1]);
   assert.equal(wrongPayer.ok, false);
@@ -338,19 +338,21 @@ test('P2P disputed mismatch refunds both players without ELO; surrender and time
   assert.equal(bView.applied, true);
   assert.equal(bView.myResult, 'win');
 
+  const m3 = await makeP2P(a, b);
   const beforeM3A = (await profile(a)).duel_tickets;
   const beforeM3B = (await profile(b)).duel_tickets;
-  const m3 = await makeP2P(a, b);
   await rows("UPDATE duel_matches SET started_at = now() - interval '70 seconds' WHERE id = $1", [m3.mid]);
-  await call('pb_report_match_duel', [a, m3.mid, 10, 10, 60, false, true, false]);
-  const cancel = await call('pb_report_match_duel', [a, m3.mid, 10, 10, 60, false, false, true]);
-  assert.equal(cancel.cancelled, true);
-  assert.equal(cancel.applied, false);
-  assert.equal((await profile(a)).duel_tickets, beforeM3A);
+  const forfeit = await call('pb_report_match_duel', [a, m3.mid, 10, 10, 60, false, false, true]);
+  assert.equal(forfeit.cancelled, false);
+  assert.equal(forfeit.applied, true);
+  assert.equal(forfeit.forfeit, true);
+  assert.equal(forfeit.myResult, 'win');
+  assert.equal((await profile(a)).duel_tickets, beforeM3A + 2);
   assert.equal((await profile(b)).duel_tickets, beforeM3B);
   const late = await call('pb_report_match_duel', [b, m3.mid, 10, 10, 60, false, true, false]);
-  assert.equal(late.cancelled, true);
-  assert.equal(late.applied, false);
+  assert.equal(late.applied, true);
+  assert.equal(late.myResult, 'lose');
+  assert.equal((await profile(b)).duel_tickets, beforeM3B);
 });
 
 test('unrecorded baseline applied after 0001/0002 on existing DB is idempotent and preserves data before 0003/0004', async () => {
@@ -522,34 +524,34 @@ test('P2P uses self reports as official scores, allows report updates, and grace
   assert.equal(fixed.myResult, 'win');
 });
 
-test('P2P timeout cannot cancel before 65s elapsed, early disconnect skips report validation, submit=false skips duration checks', async () => {
+test('P2P timeout cannot cancel before 65s elapsed, early disconnect skips report validation, leaver timeout forfeits', async () => {
   const a = await newUser('pto1', { tickets: 10 });
   const b = await newUser('pto2', { tickets: 10 });
   const { mid } = await makeP2P(a, b);
   await rows("UPDATE duel_matches SET started_at = now() - interval '50 seconds' WHERE id = $1", [mid]);
 
-  await call('pb_report_match_duel', [a, mid, 10, 10, 50, false, true, false]);
-  const earlyCancel = await call('pb_report_match_duel', [b, mid, 0, 0, 0, false, false, true]);
+  const earlyCancel = await call('pb_report_match_duel', [b, mid, 50, 10, 0, false, false, true]);
   assert.equal(earlyCancel.ok, true);
   assert.equal(earlyCancel.applied, false);
   assert.equal(earlyCancel.waiting, true);
   assert.equal(earlyCancel.cancelled, false);
   assert.equal((await profile(a)).duel_tickets, 9);
   assert.equal((await profile(b)).duel_tickets, 9);
+  assert.deepEqual((await rows('SELECT p1_self, p2_self FROM duel_matches WHERE id = $1', [mid]))[0], { p1_self: null, p2_self: null });
 
   const pollNegDur = await call('pb_report_match_duel', [b, mid, 0, 0, -5, false, false, false]);
   assert.equal(pollNegDur.waiting, true);
   assert.equal(pollNegDur.applied, false);
 
   await rows("UPDATE duel_matches SET started_at = now() - interval '70 seconds' WHERE id = $1", [mid]);
-  const realTimeout = await call('pb_report_match_duel', [b, mid, 0, 0, 0, false, false, true]);
+  const realTimeout = await call('pb_report_match_duel', [b, mid, 50, 0, 0, false, false, true]);
   assert.equal(realTimeout.cancelled, true);
   assert.equal(realTimeout.applied, false);
   assert.equal((await profile(a)).duel_tickets, 10);
   assert.equal((await profile(b)).duel_tickets, 10);
 
   const m2 = await makeP2P(a, b);
-  const earlyDisc = await call('pb_report_match_duel', [a, m2.mid, 5, 3, 5, false, true, true]);
+  const earlyDisc = await call('pb_report_match_duel', [a, m2.mid, 50, 3, 5, false, true, true]);
   assert.equal(earlyDisc.ok, true);
   assert.equal(earlyDisc.waiting, true);
   const m2Row = (await rows('SELECT p1_self, status FROM duel_matches WHERE id = $1', [m2.mid]))[0];
@@ -557,13 +559,17 @@ test('P2P timeout cannot cancel before 65s elapsed, early disconnect skips repor
   assert.equal(m2Row.status, 'active');
 
   await rows("UPDATE duel_matches SET started_at = now() - interval '70 seconds' WHERE id = $1", [m2.mid]);
-  const m2Cancel = await call('pb_report_match_duel', [b, m2.mid, 0, 0, 0, false, false, true]);
-  assert.equal(m2Cancel.cancelled, true);
-  assert.equal((await profile(a)).duel_tickets, 10);
-  assert.equal((await profile(b)).duel_tickets, 10);
+  await call('pb_report_match_duel', [b, m2.mid, 12, 10, 60, false, true, false]);
+  const m2Forfeit = await call('pb_report_match_duel', [b, m2.mid, 12, 10, 60, false, false, true]);
+  assert.equal(m2Forfeit.cancelled, false);
+  assert.equal(m2Forfeit.applied, true);
+  assert.equal(m2Forfeit.forfeit, true);
+  assert.equal(m2Forfeit.myResult, 'win');
+  assert.equal((await profile(b)).duel_tickets, 11);
+  assert.equal((await profile(a)).duel_tickets, 9);
 });
 
-test('pb_refund_duel_ticket atomically cancels linked active match and never refunds finished matches or blocks rejoin state errors', async () => {
+test('pb_refund_duel_ticket refuses active/joined match cancellation, cancels unjoined lobby, and is idempotent on settled', async () => {
   const a = await newUser('rf1', { tickets: 10 });
   const b = await newUser('rf2', { tickets: 10 });
   const outsider = await newUser('rf3', { tickets: 10 });
@@ -571,49 +577,67 @@ test('pb_refund_duel_ticket atomically cancels linked active match and never ref
 
   const badRefund = await call('pb_refund_duel_ticket', [ca.sessionId, outsider]);
   assert.equal(badRefund.ok, true);
+  assert.equal(badRefund.ticketsDelta, 0);
   assert.equal((await profile(a)).duel_tickets, 9);
   assert.equal((await profile(b)).duel_tickets, 9);
   assert.equal((await rows('SELECT status FROM duel_matches WHERE id = $1', [mid]))[0].status, 'active');
 
   const refA = await call('pb_refund_duel_ticket', [ca.sessionId, a]);
-  assert.equal(refA.ok, true);
-  assert.equal((await profile(a)).duel_tickets, 10);
-  assert.equal((await profile(b)).duel_tickets, 10);
-  assert.equal((await rows('SELECT status FROM duel_matches WHERE id = $1', [mid]))[0].status, 'cancelled');
-
-  await call('pb_refund_duel_ticket', [jb.sessionId, b]);
-  assert.equal((await profile(a)).duel_tickets, 10);
-  assert.equal((await profile(b)).duel_tickets, 10);
+  assert.equal(refA.ok, false);
+  assert.equal(refA.error, 'match_already_started');
+  assert.equal(refA.ticketsDelta, 0);
+  assert.equal((await profile(a)).duel_tickets, 9);
+  assert.equal((await profile(b)).duel_tickets, 9);
+  assert.equal((await rows('SELECT status FROM duel_matches WHERE id = $1', [mid]))[0].status, 'active');
 
   const rejoinB = await call('pb_duel_match_join', [b, mid, null, true]);
-  assert.deepEqual(rejoinB, { ok: false, error: 'bad match state' });
-  const rejoinA = await call('pb_duel_match_join', [a, mid, null, true]);
-  assert.deepEqual(rejoinA, { ok: false, error: 'bad match state' });
+  assert.equal(rejoinB.ok, true);
+  assert.equal(rejoinB.sessionId, jb.sessionId);
+
+  const lobbyId = randomUUID();
+  const lobby = await call('pb_duel_match_create', [a, lobbyId, 'push', null, true]);
+  assert.equal(lobby.ok, true);
+  assert.equal((await profile(a)).duel_tickets, 8);
+  const lobbyRef = await call('pb_refund_duel_ticket', [lobby.sessionId, a]);
+  assert.equal(lobbyRef.ok, true);
+  assert.equal(lobbyRef.matchCancelled, true);
+  assert.equal(lobbyRef.ticketsDelta, 1);
+  assert.equal(lobbyRef.duelTickets, 9);
+  assert.equal((await profile(a)).duel_tickets, 9);
+  const lobbyRefAgain = await call('pb_refund_duel_ticket', [lobby.sessionId, a]);
+  assert.equal(lobbyRefAgain.ok, true);
+  assert.equal(lobbyRefAgain.alreadySettled, true);
+  assert.equal(lobbyRefAgain.ticketsDelta, 0);
+  assert.equal(lobbyRefAgain.duelTickets, 9);
+  assert.deepEqual(await call('pb_duel_match_join', [b, lobbyId, null, true]), { ok: false, error: 'bad match state' });
 
   const eloA = (await profile(a)).elo_push;
   await rows("UPDATE duel_matches SET started_at = now() - interval '70 seconds' WHERE id = $1", [mid]);
   const lateA = await call('pb_report_match_duel', [a, mid, 15, 10, 60, false, true, false]);
   const lateB = await call('pb_report_match_duel', [b, mid, 10, 15, 60, false, true, false]);
   assert.equal(lateA.applied, false);
-  assert.equal(lateA.cancelled, true);
-  assert.equal(lateB.applied, false);
-  assert.equal(lateB.cancelled, true);
-  assert.equal((await profile(a)).elo_push, eloA);
-  assert.equal((await profile(a)).duel_tickets, 10);
-  assert.equal((await profile(b)).duel_tickets, 10);
+  assert.equal(lateA.waiting, true);
+  assert.equal(lateB.applied, true);
+  assert.equal(lateB.myResult, 'lose');
+  assert.ok((await profile(a)).elo_push > eloA);
+  assert.equal((await profile(a)).duel_tickets, 11);
+  assert.equal((await profile(b)).duel_tickets, 9);
 
+  const beforeM2A = (await profile(a)).duel_tickets;
+  const beforeM2B = (await profile(b)).duel_tickets;
   const m2 = await makeP2P(a, b);
   await rows("UPDATE duel_matches SET started_at = now() - interval '70 seconds' WHERE id = $1", [m2.mid]);
   await call('pb_report_match_duel', [a, m2.mid, 20, 10, 60, false, true, false]);
   await call('pb_report_match_duel', [b, m2.mid, 10, 20, 60, false, true, false]);
-  assert.equal((await profile(a)).duel_tickets, 11);
-  assert.equal((await profile(b)).duel_tickets, 9);
+  assert.equal((await profile(a)).duel_tickets, beforeM2A + 1);
+  assert.equal((await profile(b)).duel_tickets, beforeM2B - 1);
 
   const loserRefund = await call('pb_refund_duel_ticket', [m2.jb.sessionId, b]);
   assert.equal(loserRefund.ok, true);
   assert.equal(loserRefund.alreadySettled, true);
-  assert.equal((await profile(b)).duel_tickets, 9);
-  assert.equal((await profile(a)).duel_tickets, 11);
+  assert.equal(loserRefund.ticketsDelta, 0);
+  assert.equal((await profile(b)).duel_tickets, beforeM2B - 1);
+  assert.equal((await profile(a)).duel_tickets, beforeM2A + 1);
 
   const rejoinFinished = await call('pb_duel_match_join', [b, m2.mid, null, true]);
   assert.deepEqual(rejoinFinished, { ok: false, error: 'bad match state' });

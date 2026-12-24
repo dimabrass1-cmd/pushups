@@ -221,7 +221,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
               <div className="h1" style={{ fontSize: 22, color: tierInfo.color }}>{tierName(tierInfo.name)}</div>
               <div className="muted small mt8" style={{ fontSize: 12 }}>
                 {tierIdx === LEAGUE_TIERS.length - 1
-                  ? tr('auto.league.marathonMax', undefined, 'Недельный марафон · до макс. лиги')
+                  ? tr('auto.league.marathonMax', undefined, 'Недельный марафон · макс. лига достигнута')
                   : tr('auto.league.marathonNext', undefined, 'Недельный марафон · до следующей лиги')}
               </div>
               <div className="small mt8" style={{ fontSize: 12, color: tierInfo.color }}>

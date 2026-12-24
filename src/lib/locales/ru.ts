@@ -408,7 +408,7 @@ export const ru = {
   "auto.league.lastWeekTitle": "Итоги прошлой недели",
   "auto.league.loadingSub": "Огурчик сравнивает очки и рассаживает соперников по местам",
   "auto.league.loadingTitle": "Собираю таблицу лиги…",
-  "auto.league.marathonMax": "Недельный марафон · до макс. лиги",
+  "auto.league.marathonMax": "Недельный марафон · макс. лига достигнута",
   "auto.league.marathonNext": "Недельный марафон · до следующей лиги",
   "auto.league.movedPrefix": "Перенос в лигу ",
   "auto.league.pointsTitle": "Как начисляются очки лиги",

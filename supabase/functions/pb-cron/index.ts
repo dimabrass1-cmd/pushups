@@ -1,5 +1,5 @@
 import { admin, APP_URL, getSecret, localDateStr, localHour, sendTg, validTz } from '../_shared/common.ts';
-import { fetchKeysetPages } from './pagination.ts';
+import { runKeysetPageCursorLoop } from './dailyPush.ts';
 import {
   habitMessages,
   playDuelButton,
@@ -51,6 +51,13 @@ Deno.serve(async (req: Request) => {
     }
   }
 
+  try {
+    const { error: cleanErr } = await db.rpc('pb_cleanup_stale_duels');
+    if (cleanErr) console.error('stale duel cleanup failed', cleanErr.code || 'rpc_error');
+  } catch (e) {
+    console.error('stale duel cleanup failed', e instanceof Error ? e.message : 'rpc_error');
+  }
+
   // 2. Daily habit & streak-risk pushes
   const saveCursor = async (value: string) => {
     const { error } = await db.from('cron_state').upsert(
@@ -60,58 +67,33 @@ Deno.serve(async (req: Request) => {
     if (error) throw new Error('cursor_save_failed');
   };
 
-  let startAfter: string | null = null;
   const { data: cursorRow, error: cursorErr } = await db.from('cron_state').select('value').eq('key', 'daily_push_cursor').maybeSingle();
   if (cursorErr) {
-    console.error('cron cursor read failed');
+    console.error('cron cursor read failed', cursorErr.code || 'cursor_read_error');
     return new Response(JSON.stringify({ ok: false, error: 'cron_cursor_read_failed' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
   }
-  startAfter = cursorRow?.value ? String(cursorRow.value) : null;
+  const startAfter: string | null = cursorRow?.value ? String(cursorRow.value) : null;
 
-  let users: Array<Record<string, any>>;
-  try {
-    const res = await fetchKeysetPages<Record<string, any>>(
-      async (afterId, limit) => {
-        let q = db.from('profiles')
-          .select('id, telegram_id, timezone, push_enabled, push_hour, bot_started, streak_current, last_habit_push_date, streak_risk_push_date, locale')
-          .eq('push_enabled', true).eq('bot_started', true).not('telegram_id', 'is', null);
-        if (afterId) q = q.gt('id', afterId);
-        return await q.order('id', { ascending: true }).limit(limit);
-      },
-      {
-        pageSize: 1000,
-        maxPages: 50,
-        startAfter,
-        onPage: async (lastId) => {
-          await saveCursor(lastId);
-        },
-      },
-    );
-    users = res.items;
-    if (res.completed) await saveCursor('');
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : 'unknown';
-    console.error('profiles pagination failed', msg);
-    const errorCode = msg === 'cursor_save_failed' ? 'cron_cursor_error' : 'profiles_page_failed';
-    return new Response(JSON.stringify({ ok: false, error: errorCode }), { status: 500, headers: { 'Content-Type': 'application/json' } });
-  }
+  const processPage = async (rows: Array<Record<string, any>>): Promise<{ pushesSent: number }> => {
+    let pagePushes = 0;
+    const toSend: Array<{ u: Record<string, unknown>; kind: 'habit' | 'risk'; today: string }> = [];
+    for (const u of rows) {
+      const tz = validTz(u.timezone);
+      const hr = localHour(tz);
+      if (hr < 8 || hr >= 22) continue; // quiet hours
+      const today = localDateStr(tz);
+      const habitHour = Math.max(8, Math.min(21, Number(u.push_hour) || 19));
+      const habitDue = hr === habitHour && u.last_habit_push_date !== today;
+      const riskDue = hr === 21 && !habitDue && Number(u.streak_current) >= 2 && u.streak_risk_push_date !== today;
+      if (habitDue || riskDue) toSend.push({ u, kind: habitDue ? 'habit' : 'risk', today });
+    }
 
-  const toSend: Array<{ u: Record<string, unknown>; kind: 'habit' | 'risk'; today: string }> = [];
-  for (const u of users || []) {
-    const tz = validTz(u.timezone);
-    const hr = localHour(tz);
-    if (hr < 8 || hr >= 22) continue; // quiet hours
-    const today = localDateStr(tz);
-    const habitHour = Math.max(8, Math.min(21, Number(u.push_hour) || 19));
-    const habitDue = hr === habitHour && u.last_habit_push_date !== today;
-    const riskDue = hr === 21 && !habitDue && Number(u.streak_current) >= 2 && u.streak_risk_push_date !== today;
-    if (habitDue || riskDue) toSend.push({ u, kind: habitDue ? 'habit' : 'risk', today });
-  }
+    if (toSend.length === 0) return { pushesSent: 0 };
 
-  if (toSend.length) {
     const uids = toSend.map((x) => String(x.u.id));
     const dates = Array.from(new Set(toSend.map((x) => x.today)));
-    const { data: sd } = await db.from('streak_days').select('user_id, day').in('user_id', uids).in('day', dates);
+    const { data: sd, error: sdErr } = await db.from('streak_days').select('user_id, day').in('user_id', uids).in('day', dates);
+    if (sdErr) throw new Error('streak_days_query_failed');
     const trainedSet = new Set((sd || []).map((w) => `${w.user_id}_${w.day}`));
 
     // Send sequentially in small chunks to respect Telegram rate limits (<= ~25 msg/s)
@@ -140,7 +122,7 @@ Deno.serve(async (req: Request) => {
         }
         const res = await sendTg(Number(u.telegram_id), text, [[{ text: playDuelButton(u.locale), web_app: { url: `${APP_URL}?startapp=duel#/duel` } }]]);
         if (res.ok) {
-          pushesSent++;
+          pagePushes++;
           const upd: Record<string, unknown> = {};
           if (kind === 'habit') upd.last_habit_push_date = today;
           else upd.streak_risk_push_date = today;
@@ -152,7 +134,38 @@ Deno.serve(async (req: Request) => {
       }));
       await new Promise((r) => setTimeout(r, 350));
     }
+    return { pushesSent: pagePushes };
+  };
+
+  let loopResult;
+  try {
+    loopResult = await runKeysetPageCursorLoop({
+      pageSize: 1000,
+      maxPages: 50,
+      startAfter,
+      fetchPage: async (afterId, limit) => {
+        let q = db.from('profiles')
+          .select('id, telegram_id, timezone, push_enabled, push_hour, bot_started, streak_current, last_habit_push_date, streak_risk_push_date, locale')
+          .eq('push_enabled', true).eq('bot_started', true).not('telegram_id', 'is', null);
+        if (afterId) q = q.gt('id', afterId);
+        return await q.order('id', { ascending: true }).limit(limit);
+      },
+      processPage,
+      saveCursor,
+    });
+  } catch (e) {
+    const code = (e as { code?: unknown })?.code;
+    const errorCode = typeof code === 'string' && code ? code : 'daily_push_failed';
+    console.error('daily push failed', errorCode);
+    return new Response(JSON.stringify({ ok: false, error: errorCode }), { status: 500, headers: { 'Content-Type': 'application/json' } });
   }
 
-  return new Response(JSON.stringify({ ok: true, settledCohorts: settledCount || 0, pushesSent }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  pushesSent += loopResult.pushesSent;
+  return new Response(JSON.stringify({
+    ok: true,
+    settledCohorts: settledCount || 0,
+    pushesSent,
+    cronCursorCompleted: loopResult.completed,
+    cronPagesProcessed: loopResult.pagesProcessed,
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 });

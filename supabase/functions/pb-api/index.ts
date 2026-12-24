@@ -1,5 +1,6 @@
 import { admin, APP_URL, CORS, getSecret, sendTg, validTz, verifyInitData } from '../_shared/common.ts';
 import { challengeNotification, parsePushLocale } from '../_shared/pushMessages.ts';
+import { buildInvoiceCopy } from './invoiceCopy.ts';
 import {
   createEventRateLimiter,
   isValidEventName,
@@ -29,6 +30,35 @@ const UID_CACHE_TTL = 10 * 60 * 1000;
 const leaguePointsRefreshedAt = new Map<string, number>();
 const allowEvent = createEventRateLimiter({ limit: 30, windowMs: 60000 });
 const allowRelaySync = createEventRateLimiter({ limit: 160, windowMs: 60000 });
+
+function createUidLimiter(limit: number, windowMs: number, maxKeys = 5000): (uid: string) => boolean {
+  const hits = new Map<string, number[]>();
+  return (uid: string, now = Date.now()) => {
+    const recent = (hits.get(uid) || []).filter((t) => now - t < windowMs);
+    if (recent.length >= limit) {
+      hits.delete(uid);
+      hits.set(uid, recent);
+      return false;
+    }
+    recent.push(now);
+    hits.set(uid, recent);
+    if (hits.size > maxKeys) {
+      for (const [k, list] of hits) {
+        if (!list.length || now - list[list.length - 1] >= windowMs) hits.delete(k);
+      }
+      while (hits.size > maxKeys) {
+        const oldest = hits.keys().next().value;
+        if (oldest === undefined) break;
+        hits.delete(oldest);
+      }
+    }
+    return true;
+  };
+}
+
+const allowDuelInvoice = createUidLimiter(10, 10 * 60 * 1000);
+const allowAnticheatLog = createUidLimiter(5, 60000);
+const allowDuelRefund = createUidLimiter(20, 60000);
 
 function badRequest(error: string) {
   return Response.json({ ok: false, error }, { status: 400, headers: CORS });
@@ -69,6 +99,7 @@ function cleanErr(e: unknown): string {
     'no_duel_tickets', 'bad session', 'bad result', 'bad room', 'bad ex', 'session_settled', 'daily_bot_limit',
     'bad match state', 'bad match', 'bad clientId', 'bad exercise', 'bad bestSet', 'bad input', 'rate_limited',
     'bad challenge exercise', 'bad challenge context',
+    'match_already_started', 'session_already_used', 'workout_already_challenged', 'bot_session_expired_refund',
   ];
   for (const k of known) if (msg.includes(k)) return k;
   return 'server_error';
@@ -241,17 +272,19 @@ Deno.serve(async (req: Request) => {
       case 'record_workout': {
         const parsed: any = parseWorkoutRequest(body);
         if (!parsed.ok) {
-          try {
-            await db.from('anticheat_events').insert({
-              user_id: uid,
-              kind: 'invalid_workout_request',
-              ex: typeof body.exercise === 'string' ? body.exercise.slice(0, 20) : null,
-              reps: typeof body.reps === 'number' && Number.isFinite(body.reps) ? Math.trunc(body.reps) : null,
-              duration_sec: typeof body.durationSec === 'number' && Number.isFinite(body.durationSec) ? body.durationSec : null,
-              meta: { reason: String(parsed.error || 'invalid').slice(0, 120) },
-            });
-          } catch (e) {
-            console.error('anticheat log failed', e);
+          if (allowAnticheatLog(uid)) {
+            try {
+              await db.from('anticheat_events').insert({
+                user_id: uid,
+                kind: 'invalid_workout_request',
+                ex: typeof body.exercise === 'string' ? body.exercise.slice(0, 20) : null,
+                reps: typeof body.reps === 'number' && Number.isFinite(body.reps) ? Math.trunc(body.reps) : null,
+                duration_sec: typeof body.durationSec === 'number' && Number.isFinite(body.durationSec) ? body.durationSec : null,
+                meta: { reason: String(parsed.error || 'invalid').slice(0, 120) },
+              });
+            } catch (e) {
+              console.error('anticheat log failed', e);
+            }
           }
           return badRequest(parsed.error);
         }
@@ -309,6 +342,10 @@ Deno.serve(async (req: Request) => {
         if (error) {
           console.error('room_relay_sync rpc error', error);
           return Response.json({ ok: false, error: 'server_error' }, { status: 500, headers: CORS });
+        }
+        if (data && typeof data === 'object' && !Array.isArray(data) && (data as Record<string, unknown>).ok === false) {
+          const d = data as Record<string, unknown>;
+          return Response.json({ ...d, ok: false, messages: [], lastId: Number(d.lastId) || 0 }, { headers: CORS });
         }
         return Response.json(data ?? { ok: false, error: 'server_error' }, { headers: CORS });
       }
@@ -414,6 +451,9 @@ Deno.serve(async (req: Request) => {
       case 'settle_duel_ticket': {
         const sessionId = body.sessionId && UUID_RE.test(String(body.sessionId)) ? String(body.sessionId) : null;
         if (!sessionId) return Response.json({ ok: false, error: 'bad session' }, { headers: CORS });
+        if (!allowDuelRefund(uid)) {
+          return Response.json({ ok: false, error: 'rate_limited', retryAfterSec: 60 }, { status: 429, headers: CORS });
+        }
         return await sendRpc('pb_refund_duel_ticket', { p_session_id: sessionId, p_uid: uid });
       }
       case 'get_duel_tickets': {
@@ -421,9 +461,13 @@ Deno.serve(async (req: Request) => {
         return Response.json({ ok: true, duelTickets: Number(t ?? 0) }, { headers: CORS });
       }
       case 'create_duel_invoice': {
+        if (!allowDuelInvoice(uid)) {
+          return Response.json({ ok: false, error: 'rate_limited', retryAfterSec: 60 }, { status: 429, headers: CORS });
+        }
         const pack = Number(body.pack) === 15 ? 15 : 5;
         const tickets = pack;
         const stars = pack === 15 ? 120 : 50;
+        const copy = buildInvoiceCopy(pack === 15 ? 15 : 5, body.lang);
         const payload = 'duel_' + crypto.randomUUID().replace(/-/g, '');
         const { error: insErr } = await db.from('duel_invoices').insert({ payload, user_id: uid, tickets, stars });
         if (insErr) {
@@ -431,28 +475,33 @@ Deno.serve(async (req: Request) => {
           return Response.json({ ok: false, error: 'server_error' }, { headers: CORS });
         }
         const token = await getSecret('bot_token');
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 10000);
         try {
           const res = await fetch(`https://api.telegram.org/bot${token}/createInvoiceLink`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: ctrl.signal,
             body: JSON.stringify({
-              title: `Pushup Battle — попытки дуэлей: +${tickets}`,
-              description: `+${tickets} попыток для рейтинговых дуэлей. Победа возвращает попытку и даёт ещё +1 бонусную!`,
+              title: copy.title,
+              description: copy.description,
               payload,
               provider_token: '',
               currency: 'XTR',
-              prices: [{ label: `+${tickets} попыток дуэлей`, amount: stars }],
+              prices: [{ label: copy.label, amount: stars }],
             }),
           });
           const j: any = await res.json().catch(() => ({}));
           if (j.ok && j.result) {
             return Response.json({ ok: true, invoiceLink: String(j.result), payload, tickets, stars }, { headers: CORS });
           }
-          console.error('createInvoiceLink failed', JSON.stringify(j));
-          return Response.json({ ok: false, error: 'invoice_failed' }, { headers: CORS });
+          console.error('createInvoiceLink failed', typeof j?.error_code === 'number' ? j.error_code : 'telegram_error');
+          return Response.json({ ok: false, error: 'invoice_create_failed' }, { headers: CORS });
         } catch (e) {
-          console.error('createInvoiceLink error', e);
-          return Response.json({ ok: false, error: 'invoice_failed' }, { headers: CORS });
+          console.error('createInvoiceLink error', (e as { name?: string })?.name || 'Error');
+          return Response.json({ ok: false, error: 'invoice_create_failed' }, { headers: CORS });
+        } finally {
+          clearTimeout(timer);
         }
       }
       case 'get_duel_invoice_status': {
@@ -498,9 +547,22 @@ Deno.serve(async (req: Request) => {
       }
       case 'get_league': {
         const { data: cohortId } = await db.rpc('pb_ensure_league', { p_uid: uid });
+        const nowMs = Date.now();
         const lastRefresh = leaguePointsRefreshedAt.get(uid) || 0;
-        if (body.refreshPoints === true || Date.now() - lastRefresh >= 60000) {
-          leaguePointsRefreshedAt.set(uid, Date.now());
+        const minRefreshInterval = body.refreshPoints === true ? 20000 : 60000;
+        if (nowMs - lastRefresh >= minRefreshInterval) {
+          leaguePointsRefreshedAt.delete(uid);
+          leaguePointsRefreshedAt.set(uid, nowMs);
+          if (leaguePointsRefreshedAt.size > 5000) {
+            for (const [k, ts] of leaguePointsRefreshedAt) {
+              if (nowMs - ts >= 60000) leaguePointsRefreshedAt.delete(k);
+            }
+            while (leaguePointsRefreshedAt.size > 5000) {
+              const oldest = leaguePointsRefreshedAt.keys().next().value;
+              if (oldest === undefined) break;
+              leaguePointsRefreshedAt.delete(oldest);
+            }
+          }
           await db.rpc('pb_refresh_league_points', { p_uid: uid });
         }
         const { data: members } = await db.from('league_members').select('user_id, points, tier, updated_at')

@@ -322,3 +322,111 @@ test('room relay privileges: RLS enabled, anon/authenticated denied, service_rol
     await db.exec('RESET ROLE');
   }
 });
+
+test('room relay membership cap: 2 members exchange normally, 3rd user rejected room_full without leaking or writing', async () => {
+  const room = newRoom();
+  const u1 = randomUUID();
+  const u2 = randomUUID();
+  const u3 = randomUUID();
+
+  await rows(
+    `INSERT INTO public.room_relay_messages (room_key, user_id, msg) VALUES ($1, $2, '{"t":"n","_rid":"pre:1","n":1}'::jsonb)`,
+    [room, u1],
+  );
+
+  const s1 = await syncRelay(u1, room, 0, [{ t: 'n', _rid: 'u1:init', n: 1 }]);
+  assert.equal(s1.ok, true);
+  assert.deepEqual(s1.messages, []);
+
+  const s2 = await syncRelay(u2, room, 0, [{ t: 'hi', _rid: 'u2:hi' }]);
+  assert.equal(s2.ok, true);
+  assert.deepEqual(s2.messages, [], 'since=0 baseline still skips pre-existing room backlog');
+
+  const u1Poll = await syncRelay(u1, room, Number(s1.lastId), []);
+  assert.equal(u1Poll.ok, true);
+  assert.equal(u1Poll.messages.length, 1);
+  assert.equal(u1Poll.messages[0].msg._rid, 'u2:hi');
+
+  const u3Join = await syncRelay(u3, room, 0, [{ t: 'surrender', _rid: 'u3:evil' }]);
+  assert.equal(u3Join.ok, false);
+  assert.equal(u3Join.error, 'room_full');
+  assert.deepEqual(u3Join.messages, []);
+  assert.equal(typeof u3Join.lastId, 'number');
+
+  const u3Read = await syncRelay(u3, room, 0, []);
+  assert.equal(u3Read.ok, false);
+  assert.equal(u3Read.error, 'room_full');
+  assert.deepEqual(u3Read.messages, []);
+  assert.equal((await rows('SELECT count(*)::int AS n FROM public.room_relay_messages WHERE room_key = $1 AND user_id = $2', [room, u3]))[0].n, 0);
+
+  const members = await rows('SELECT user_id FROM public.room_relay_participants WHERE room_key = $1 ORDER BY user_id', [room]);
+  assert.deepEqual(members.map((r) => r.user_id).sort(), [u1, u2].sort());
+
+  const s2After = await syncRelay(u2, room, Number(s2.lastId), [{ t: 'n', _rid: 'u2:5', n: 5 }]);
+  assert.equal(s2After.ok, true);
+  const u1After = await syncRelay(u1, room, Number(u1Poll.lastId), []);
+  assert.equal(u1After.ok, true);
+  assert.ok(u1After.messages.some((m) => m.msg._rid === 'u2:5'));
+});
+
+test('room relay membership cap: inactive >30m slot is freed for a new member and evicted member becomes room_full', async () => {
+  const room = newRoom();
+  const u1 = randomUUID();
+  const u2 = randomUUID();
+  const u3 = randomUUID();
+
+  const s1 = await syncRelay(u1, room, 0, [{ t: 'hi', _rid: 'u1:first' }]);
+  const s2 = await syncRelay(u2, room, 0, []);
+  assert.equal(s1.ok, true);
+  assert.ok(Number(s1.lastId) > 0);
+  assert.equal(s2.ok, true);
+
+  await rows(`UPDATE public.room_relay_participants SET last_seen_at = now() - interval '31 minutes' WHERE room_key = $1 AND user_id = $2`, [room, u2]);
+  await rows(`UPDATE public.room_relay_messages SET created_at = now() - interval '3 minutes' WHERE room_key = $1`, [room]);
+
+  const s3 = await syncRelay(u3, room, 0, [{ t: 'ready', _rid: 'u3:ready' }]);
+  assert.equal(s3.ok, true);
+  const u1Since = Number(s3.lastId);
+  const afterU3 = await syncRelay(u3, room, Number(s3.lastId), [{ t: 'n', _rid: 'u3:n7', n: 7 }]);
+  assert.equal(afterU3.ok, true);
+
+  const evicted = await syncRelay(u2, room, 0, []);
+  assert.equal(evicted.ok, false);
+  assert.equal(evicted.error, 'room_full');
+  assert.deepEqual(evicted.messages, []);
+
+  const u1Poll = await syncRelay(u1, room, Number(s1.lastId), []);
+  assert.equal(u1Poll.ok, true);
+  assert.ok(u1Poll.messages.some((m) => m.msg._rid === 'u3:n7'));
+  assert.ok(u1Since >= 0);
+
+  const members = await rows('SELECT user_id FROM public.room_relay_participants WHERE room_key = $1', [room]);
+  assert.deepEqual(members.map((r) => r.user_id).sort(), [u1, u3].sort());
+});
+
+test('room_relay_participants ACL: RLS on, zero policies, service_role full access, anon/authenticated denied', async () => {
+  const rls = await rows(`SELECT relrowsecurity FROM pg_class WHERE oid = 'public.room_relay_participants'::regclass`);
+  assert.equal(rls[0].relrowsecurity, true);
+  const pols = await rows(`SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'room_relay_participants'`);
+  assert.deepEqual(pols, []);
+
+  const room = newRoom();
+  const uid = randomUUID();
+  for (const role of ['anon', 'authenticated']) {
+    await db.exec(`SET ROLE ${role}`);
+    try {
+      await assert.rejects(() => rows('SELECT * FROM public.room_relay_participants'), /permission denied/);
+      await assert.rejects(() => rows('INSERT INTO public.room_relay_participants (room_key, user_id) VALUES ($1, $2)', [room, uid]), /permission denied/);
+    } finally {
+      await db.exec('RESET ROLE');
+    }
+  }
+
+  await db.exec('SET ROLE service_role');
+  try {
+    await rows('INSERT INTO public.room_relay_participants (room_key, user_id) VALUES ($1, $2)', [room, uid]);
+    assert.equal((await rows('SELECT count(*)::int AS n FROM public.room_relay_participants WHERE room_key = $1', [room]))[0].n, 1);
+  } finally {
+    await db.exec('RESET ROLE');
+  }
+});
