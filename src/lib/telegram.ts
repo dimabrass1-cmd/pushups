@@ -197,18 +197,26 @@ export function openTelegramLink(url: string) {
   openExternal(url);
 }
 
-export function openInvoice(url: string): Promise<'paid' | 'cancelled' | 'failed' | 'unsupported'> {
+export function openInvoice(url: string, timeoutMs = 120_000): Promise<'paid' | 'cancelled' | 'failed' | 'unsupported'> {
   const tg = getTg();
   try {
     if (!tg || typeof tg.openInvoice !== 'function') return Promise.resolve('unsupported');
     return new Promise((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => finish('failed'), Math.max(10, timeoutMs));
+      function finish(result: 'paid' | 'cancelled' | 'failed' | 'unsupported') {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(result);
+      }
       try {
         tg.openInvoice(url, (status: string) => {
-          if (status === 'paid' || status === 'cancelled' || status === 'failed') resolve(status);
-          else resolve('failed');
+          if (status === 'paid' || status === 'cancelled' || status === 'failed') finish(status);
+          else finish('failed');
         });
       } catch {
-        resolve('unsupported');
+        finish('unsupported');
       }
     });
   } catch {

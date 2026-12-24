@@ -40,7 +40,7 @@ export const en = {
   "home.recoveryGoal": "Recovery day",
   "home.goalDefault": "Workout of the day",
   "home.waiting": "Pickle is waiting for you!",
-  "home.mascotDefault": "Just five minutes of movement moves you forward.",
+  "home.mascotDefault": "Five minutes of movement is still progress.",
   "home.yesterdayMore": "Yesterday you did {n}. Today, a little more!",
   "home.recoveryNote": "A gentle pace keeps the streak alive.",
   "home.progressReps": "{cur} / {target}",

@@ -41,7 +41,7 @@ export const ar = {
   "home.goalDefault": "تمرين اليوم",
   "home.waiting": "خيارو بانتظارك!",
   "home.mascotDefault": "خمس دقائق من الحركة تدفعك خطوة للأمام.",
-  "home.yesterdayMore": "أمس كان {n}. اليوم نقوم بقليل أكثر!",
+  "home.yesterdayMore": "أنجزت أمس {n} تكرارًا. لنحاول إنجاز المزيد اليوم!",
   "home.recoveryNote": "إيقاع هادئ والسلسلة مستمرة.",
   "home.progressReps": "{cur} / {target}",
   "home.getReward": "استلام المكافأة",

@@ -1,4 +1,5 @@
 import { admin, APP_URL, getSecret, localDateStr, localHour, sendTg, validTz } from '../_shared/common.ts';
+import { fetchAllPages } from './pagination.ts';
 import {
   habitMessages,
   playDuelButton,
@@ -51,9 +52,19 @@ Deno.serve(async (req: Request) => {
   }
 
   // 2. Daily habit & streak-risk pushes
-  const { data: users } = await db.from('profiles')
-    .select('id, telegram_id, timezone, push_enabled, push_hour, bot_started, streak_current, last_habit_push_date, streak_risk_push_date, locale')
-    .eq('push_enabled', true).eq('bot_started', true).not('telegram_id', 'is', null).limit(2000);
+  let users: Array<Record<string, any>>;
+  try {
+    users = await fetchAllPages<Record<string, any>>(
+      async (from, to) => await db.from('profiles')
+        .select('id, telegram_id, timezone, push_enabled, push_hour, bot_started, streak_current, last_habit_push_date, streak_risk_push_date, locale')
+        .eq('push_enabled', true).eq('bot_started', true).not('telegram_id', 'is', null)
+        .order('id', { ascending: true }).range(from, to),
+      { pageSize: 1000, maxPages: 50 },
+    );
+  } catch (e) {
+    console.error('profiles pagination failed', e);
+    return new Response(JSON.stringify({ ok: false, error: 'profiles_page_failed' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+  }
 
   const toSend: Array<{ u: Record<string, unknown>; kind: 'habit' | 'risk'; today: string }> = [];
   for (const u of users || []) {

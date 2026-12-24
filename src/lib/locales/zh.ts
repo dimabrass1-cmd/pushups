@@ -40,7 +40,7 @@ export const zh = {
   "home.recoveryGoal": "恢复日",
   "home.goalDefault": "今日训练",
   "home.waiting": "小黄瓜在等你哦！",
-  "home.mascotDefault": "只需五分钟运动，就能让你向前进步。",
+  "home.mascotDefault": "哪怕只运动五分钟，也是在进步。",
   "home.yesterdayMore": "昨天做了 {n} 个。今天再突破一点！",
   "home.recoveryNote": "轻松一点的节奏，也能延续连续纪录。",
   "home.progressReps": "{cur} / {target}",

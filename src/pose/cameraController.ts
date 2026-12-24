@@ -26,20 +26,98 @@ export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-export async function openCameraStream(): Promise<MediaStream> {
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error('insecure_or_unsupported');
+function namedError(name: string): Error {
+  const err = new Error(name);
+  err.name = name;
+  return err;
+}
+
+function abortError(): Error {
+  if (typeof DOMException !== 'undefined') return new DOMException('Aborted', 'AbortError');
+  return namedError('AbortError');
+}
+
+export function getUserMediaAttempt(
+  constraints: MediaStreamConstraints,
+  ms: number,
+  signal?: AbortSignal,
+): Promise<MediaStream> {
+  return new Promise<MediaStream>((resolve, reject) => {
+    const gum = typeof navigator !== 'undefined' ? navigator.mediaDevices?.getUserMedia : undefined;
+    if (typeof gum !== 'function') {
+      reject(namedError('insecure_or_unsupported'));
+      return;
+    }
+    if (signal?.aborted) {
+      reject(abortError());
+      return;
+    }
+
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(namedError('camera_timeout'));
+    }, ms);
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    Promise.resolve()
+      .then(() => gum.call(navigator.mediaDevices, constraints))
+      .then(
+        (stream) => {
+          if (settled || signal?.aborted) {
+            stopMediaStream(stream);
+            return;
+          }
+          settled = true;
+          cleanup();
+          resolve(stream);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        },
+      );
+  });
+}
+
+export async function openCameraStream(options?: { signal?: AbortSignal }): Promise<MediaStream> {
+  if (!navigator.mediaDevices?.getUserMedia) throw namedError('insecure_or_unsupported');
+  if (options?.signal?.aborted) throw abortError();
+  const signal = options?.signal;
   const base = { width: { ideal: 960 }, height: { ideal: 1280 }, frameRate: { ideal: 30 } };
   try {
-    return await withTimeout(navigator.mediaDevices.getUserMedia({
+    return await getUserMediaAttempt({
       video: { ...base, facingMode: { exact: 'user' } }, audio: false,
-    }), 20000);
+    }, 20000, signal);
   } catch (firstErr) {
     const name = (firstErr as { name?: string } | null)?.name || '';
+    if (signal?.aborted || name === 'AbortError') throw firstErr;
     if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError' || name === 'NotFoundError') {
       try {
-        return await withTimeout(navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } }), 15000);
-      } catch {
-        return await withTimeout(navigator.mediaDevices.getUserMedia({ video: true, audio: false }), 15000);
+        return await getUserMediaAttempt({
+          video: { ...base, facingMode: 'user' }, audio: false,
+        }, 15000, signal);
+      } catch (secondErr) {
+        const secondName = (secondErr as { name?: string } | null)?.name || '';
+        if (signal?.aborted || secondName === 'AbortError') throw secondErr;
+        return await getUserMediaAttempt({
+          video: { ...base, facingMode: 'user' }, audio: false,
+        }, 15000, signal);
       }
     }
     throw firstErr;
@@ -53,6 +131,23 @@ export function stopMediaStream(stream: MediaStream | null | undefined): void {
   } catch { /* ignore */ }
 }
 
+const CAMERA_ERROR_NAMES = new Set([
+  'camera_timeout',
+  'AbortError',
+  'NotAllowedError',
+  'SecurityError',
+  'NotFoundError',
+  'DevicesNotFoundError',
+  'NotReadableError',
+  'TrackStartError',
+  'OverconstrainedError',
+  'ConstraintNotSatisfiedError',
+  'insecure_or_unsupported',
+  'no_video_element',
+]);
+
 export function isModelLoadError(err: unknown, modelDone: boolean): boolean {
-  return !modelDone && !(err && (err as { name?: string }).name?.includes('Error') && ['NotAllowedError', 'SecurityError', 'NotFoundError', 'NotReadableError', 'OverconstrainedError'].includes((err as { name: string }).name));
+  const name = (err as { name?: string } | null | undefined)?.name;
+  if (name && CAMERA_ERROR_NAMES.has(name)) return false;
+  return !modelDone;
 }

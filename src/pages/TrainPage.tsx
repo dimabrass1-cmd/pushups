@@ -36,6 +36,7 @@ import type { DetectResult } from '../pose/drawPose';
 import { camErrorText, isModelLoadError, openCameraStream, stopMediaStream } from '../pose/cameraController';
 import { WorkoutResultModal } from '../components/train/WorkoutResultModal';
 import { DuelResultModal } from '../components/train/DuelResultModal';
+import { sanitizePeerAvatarUrl } from '../lib/avatarUrl';
 
 export function TrainPage({ search, go }: { search: Record<string, string>; go: (to: string) => void }) {
   const { t: tr } = useI18n();
@@ -165,6 +166,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const goalNotifiedRef = useRef(false);
   const hudCacheRef = useRef<HudState>(INITIAL_HUD);
   const unmountedRef = useRef(false);
+  const camStartAbortRef = useRef<AbortController | null>(null);
 
   const peerRef = useRef<Peer | null>(null);
   const connRef = useRef<DataConnection | null>(null);
@@ -368,6 +370,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   }, []);
 
   const stopCamera = useCallback(() => {
+    camStartAbortRef.current?.abort();
+    camStartAbortRef.current = null;
     stopLoop();
     cameraOnRef.current = false;
     setCameraOn(false);
@@ -427,7 +431,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
         const phaseNow = roundPhaseRef.current;
         const duelLike = modeRef.current === 'duel' || modeRef.current === 'ranked';
-        const canFeedEngine = !finishOpenRef.current && lm && (
+        const canFeedEngine = !finishOpenRef.current && (
           duelLike
             ? phaseNow === 'active' && nowPerf >= roundStartPerfRef.current && nowPerf < roundEndPerfRef.current
             : true
@@ -436,7 +440,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         if (canFeedEngine && engineRef.current) {
           try {
             const aspect = video.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : 3 / 4;
-            const out = engineRef.current.pushFrame(lm, world || lm, tsRef.current, aspect) as any;
+            const out = engineRef.current.pushFrame(lm, lm ? (world || lm) : null, tsRef.current, aspect) as any;
             const engReps = Number(out.reps) || 0;
             const curSet = Number(out.curSet) || 0;
             if (engReps > prevEngineRepsRef.current) {
@@ -494,22 +498,35 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
   const startCamera = useCallback(async (): Promise<boolean> => {
     if (cameraOnRef.current) return true;
+    if (camStartAbortRef.current) return false;
     unlockAudio();
     setCamError(null);
+    const controller = new AbortController();
+    camStartAbortRef.current = controller;
     const modelAlreadyReady = Boolean(landmarkerRef.current);
     setCamStatus(modelAlreadyReady ? 'camera' : 'model');
     let acquired: MediaStream | null = null;
     let modelDone = modelAlreadyReady;
+    let streamPromise: Promise<MediaStream> | null = null;
     try {
       const modelPromise = ensureLandmarker().then(() => {
         modelDone = true;
-        setCamStatus((s) => (s === 'model' ? 'camera' : s));
+        if (!controller.signal.aborted && !unmountedRef.current) {
+          setCamStatus((s) => (s === 'model' ? 'camera' : s));
+        }
       });
-      const streamPromise = openCameraStream().then((s) => { acquired = s; return s; });
+      streamPromise = openCameraStream({ signal: controller.signal }).then((s) => {
+        if (controller.signal.aborted || unmountedRef.current) {
+          stopMediaStream(s);
+        }
+        acquired = s;
+        return s;
+      });
       const [, stream] = await Promise.all([modelPromise, streamPromise]);
       acquired = stream;
-      if (unmountedRef.current) {
+      if (unmountedRef.current || controller.signal.aborted) {
         stopMediaStream(stream);
+        if (streamRef.current === stream) streamRef.current = null;
         return false;
       }
       streamRef.current = stream;
@@ -528,19 +545,27 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       track('camera_on', { ex: exRef.current });
       return true;
     } catch (err) {
+      const wasAborted = controller.signal.aborted;
+      controller.abort();
+      if (streamPromise) void streamPromise.then((s) => stopMediaStream(s), () => {});
       stopMediaStream(acquired);
-      streamRef.current = null;
-      cameraOnRef.current = false;
-      setCameraOn(false);
-      setCamStatus('off');
-      try { console.warn('Camera start failed:', (err as any)?.name, (err as any)?.message, { modelDone }); (window as any).__pbCamLastErr = { name: (err as any)?.name, message: (err as any)?.message, modelDone, ts: Date.now() }; } catch {}
-      const modelErr = isModelLoadError(err, modelDone);
-      setCamError(modelErr
-        ? trRef.current('auto.train.modelLoadError', undefined, 'Не удалось загрузить модель зрения Огурчика. Проверь интернет и нажми «Попробовать снова»')
-        : camErrorText(err, trRef.current));
+      const aborted = wasAborted || (err as any)?.name === 'AbortError';
+      if (!unmountedRef.current && !aborted) {
+        streamRef.current = null;
+        cameraOnRef.current = false;
+        setCameraOn(false);
+        setCamStatus('off');
+        try { console.warn('Camera start failed:', (err as any)?.name, (err as any)?.message, { modelDone }); (window as any).__pbCamLastErr = { name: (err as any)?.name, message: (err as any)?.message, modelDone, ts: Date.now() }; } catch {}
+        const modelErr = isModelLoadError(err, modelDone);
+        setCamError(modelErr
+          ? trRef.current('auto.train.modelLoadError', undefined, 'Не удалось загрузить модель зрения Огурчика. Проверь интернет и нажми «Попробовать снова»')
+          : camErrorText(err, trRef.current));
+      }
       return false;
+    } finally {
+      if (camStartAbortRef.current === controller) camStartAbortRef.current = null;
     }
-  }, [ensureLandmarker, ex, startLoop, track, unlockAudio]);
+  }, [ensureLandmarker, startLoop, track, unlockAudio]);
 
   useEffect(() => { if (!cameraOn) pushHud({ ...hudCacheRef.current, hintKey: hudCacheRef.current.reps ? hudCacheRef.current.hintKey : 'start_cam' }); }, [cameraOn, pushHud]);
 
@@ -770,7 +795,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         r: myEloRef.current,
         pid: profileRef.current?.id || null,
         room: rk,
-        av: profileRef.current?.avatarUrl || null,
+        av: sanitizePeerAvatarUrl(profileRef.current?.avatarUrl) || null,
       });
       sendPeer({ t: 'n', n: myRepsRef.current });
 
@@ -1014,7 +1039,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       r: myEloRef.current,
       pid: profileRef.current?.id || null,
       room: sanitizeRoomKey('goypadal-' + roomCodeRef.current),
-      av: profileRef.current?.avatarUrl || null,
+      av: sanitizePeerAvatarUrl(profileRef.current?.avatarUrl) || null,
     });
     void flush();
 
@@ -1506,7 +1531,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     switch (e.t) {
       case 'hi': {
         setOppName(String(e.name || '').slice(0, 24));
-        setOppAvatar(typeof e.av === 'string' && e.av.startsWith('https://') ? e.av.slice(0, 300) : null);
+        setOppAvatar(sanitizePeerAvatarUrl(e.av));
         if (Number.isFinite(e.r)) setOppElo(Math.max(0, Math.min(4000, e.r | 0)));
         oppPidRef.current = typeof e.pid === 'string' && e.pid ? e.pid : null;
         if (typeof e.room === 'string' && e.room.trim()) roomKeyRef.current = sanitizeRoomKey(e.room);
@@ -2093,6 +2118,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   useEffect(() => {
     return () => {
       unmountedRef.current = true;
+      camStartAbortRef.current?.abort();
+      camStartAbortRef.current = null;
       searchCancelRef.current = true;
       loopRunningRef.current = false;
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
@@ -2197,17 +2224,20 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       <path d="M12 2.5l7.5 3.2v5.8c0 4.8-3.2 8.2-7.5 9.8-4.3-1.6-7.5-5-7.5-9.8V5.7L12 2.5z" fill={fill} />
     </svg>
   );
-  const renderHexAvatar = (src: string | null | undefined, ring: string, fallback: string) => (
-    <div style={{ width: 68, height: 76, background: ring, clipPath: hexClip, padding: 3, boxSizing: 'border-box', flexShrink: 0 }}>
-      <div style={{ width: '100%', height: '100%', background: '#1f2433', clipPath: hexClip, overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        {src ? (
-          <img src={src} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
-        ) : (
-          <span style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 800, fontSize: 26, color: '#f8fafc' }}>{fallback}</span>
-        )}
+  const renderHexAvatar = (src: string | null | undefined, ring: string, fallback: string) => {
+    const safeSrc = sanitizePeerAvatarUrl(src);
+    return (
+      <div style={{ width: 68, height: 76, background: ring, clipPath: hexClip, padding: 3, boxSizing: 'border-box', flexShrink: 0 }}>
+        <div style={{ width: '100%', height: '100%', background: '#1f2433', clipPath: hexClip, overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          {safeSrc ? (
+            <img src={safeSrc} alt="" referrerPolicy="no-referrer" decoding="async" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+          ) : (
+            <span style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 800, fontSize: 26, color: '#f8fafc' }}>{fallback}</span>
+          )}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
   const clockText = roundPhase === 'countdown'
     ? '1:00'
     : `${Math.floor(timeLeft / 60)}:${String(timeLeft % 60).padStart(2, '0')}`;

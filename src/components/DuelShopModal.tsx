@@ -152,6 +152,8 @@ export function DuelShopModal({ open, onClose, onBalanceChange }: DuelShopModalP
     }
     if (status === 'failed') {
       setStage('idle');
+      setShowRefresh(true);
+      setShowBotBtn(false);
       setMsg({ tone: 'error', text: tr('tickets.buyFailed') });
       return;
     }

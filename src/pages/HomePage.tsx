@@ -8,6 +8,7 @@ import {
 } from '../game/config.mjs';
 import { pickLine } from '../game/mascotLines.mjs';
 import { useI18n } from '../lib/i18n';
+import { sanitizePeerAvatarUrl } from '../lib/avatarUrl';
 
 const EX_NAMES = EXERCISE_NAMES as unknown as Record<string, string>;
 
@@ -190,6 +191,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
   }
 
   const heroName = profile.displayName || tr('train.youLabel');
+  const safeAvatar = sanitizePeerAvatarUrl(profile.avatarUrl);
   const weekDuels = Math.min(5, Math.max(0, Number(profile.weekDuels ?? 0)));
   const goalDays = Number(WEEK_CHEST_GOAL_DAYS) || 4;
   const maxFreezes = Number(MAX_FREEZES) || 2;
@@ -346,8 +348,8 @@ export function HomePage({ go }: { go: (to: string) => void }) {
             }}
           >
             <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-              {profile.avatarUrl ? (
-                <img src={profile.avatarUrl} alt="" style={{ width: 48, height: 48, borderRadius: '50%', objectFit: 'cover' }} />
+              {safeAvatar ? (
+                <img src={safeAvatar} alt="" referrerPolicy="no-referrer" style={{ width: 48, height: 48, borderRadius: '50%', objectFit: 'cover' }} />
               ) : (
                 <div
                   style={{

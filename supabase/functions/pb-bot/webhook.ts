@@ -179,6 +179,32 @@ export async function handleWebhook(req: Request, deps: WebhookDeps): Promise<Re
     const update = await req.json();
     const fetchFn = deps.fetchFn ?? fetch;
 
+    const mcm = update?.my_chat_member;
+    if (mcm) {
+      const status = mcm.new_chat_member?.status;
+      const oldStatus = mcm.old_chat_member?.status;
+      const chatId = mcm.chat?.id;
+      if (chatId !== undefined && chatId !== null) {
+        const db = deps.getDb?.();
+        if (db) {
+          if (status === 'kicked' || status === 'left') {
+            const { error } = await db.from('profiles').update({ bot_started: false }).eq('telegram_id', Number(chatId));
+            if (error) {
+              console.error('my_chat_member update failed', error);
+              return new Response('error', { status: 500 });
+            }
+          } else if (status === 'member' && oldStatus !== 'member' && mcm.chat?.type === 'private') {
+            const { error } = await db.from('profiles').update({ bot_started: true }).eq('telegram_id', Number(chatId));
+            if (error) {
+              console.error('my_chat_member update failed', error);
+              return new Response('error', { status: 500 });
+            }
+          }
+        }
+      }
+      return new Response('ok');
+    }
+
     const pre = update?.pre_checkout_query;
     if (pre && pre.id && pre.from?.id) {
       const res = await deps.rpc('pb_check_pre_checkout', {

@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { smokeBuild } from './smoke-build.mjs';
 
 const root = process.cwd();
 const dist = path.join(root, 'dist');
@@ -16,7 +17,7 @@ if (builtKb > MAX_BUNDLE_KB) {
   process.exit(1);
 }
 
-for (const dirName of ['assets', 'img', 'models']) {
+for (const dirName of ['assets', 'img', 'models', 'wasm']) {
   fs.rmSync(path.join(root, dirName), { recursive: true, force: true });
   const builtDir = path.join(dist, dirName);
   if (fs.existsSync(builtDir)) {
@@ -48,4 +49,5 @@ const legacyEntry = `<!doctype html>
 
 fs.writeFileSync(path.join(root, 'index1-arena.html'), builtHtml, 'utf8');
 fs.writeFileSync(path.join(root, 'index.html'), legacyEntry, 'utf8');
-console.log('Built index1-arena.html (KB):', Math.round(Buffer.byteLength(builtHtml) / 1024), '+ lightweight index.html entry, img/ and models/');
+console.log('Built index1-arena.html (KB):', Math.round(Buffer.byteLength(builtHtml) / 1024), '+ lightweight index.html entry, img/, models/ and wasm/');
+smokeBuild(root);

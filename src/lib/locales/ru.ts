@@ -38,7 +38,7 @@ export const ru = {
   "home.recoveryGoal": "День восстановления",
   "home.goalDefault": "Тренировка дня",
   "home.waiting": "Огурчик ждёт тебя!",
-  "home.mascotDefault": "Пять минут движения уже двигают тебя вперёд.",
+  "home.mascotDefault": "Даже пять минут активности — уже шаг вперёд.",
   "home.yesterdayMore": "Вчера было {n}. Сегодня немного больше!",
   "home.recoveryNote": "Мягкий темп — серия идёт дальше.",
   "home.progressReps": "{cur} из {target}",

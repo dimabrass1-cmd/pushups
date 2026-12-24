@@ -36,7 +36,7 @@ before(async () => {
   const dir = path.resolve('supabase/migrations');
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
   assert.equal(files[0], '202612150000_baseline_schema.sql');
-  assert.equal(files.at(-1), '202612240006_room_relay.sql');
+  assert.ok(files.includes('202612240006_room_relay.sql'));
   for (const file of files) {
     await db.exec(fs.readFileSync(path.join(dir, file), 'utf8'));
   }

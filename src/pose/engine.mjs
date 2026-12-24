@@ -282,6 +282,13 @@ export class RepEngine {
       return out;
     };
     if (!lm || !w || lm.length < 29 || w.length < 29) {
+      const dropped = this._noteMissing(nowMs, this.cfg);
+      if (dropped) {
+        this.phase = 'up';
+        this.depthPct = 0;
+        this.formOkAtBottom = false;
+        this.bottomBelowMs = 0;
+      }
       this.hintKey = 'body_not_found';
       out.formOk = false; out.formIssue = 'frame';
       return syncOut();

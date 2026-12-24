@@ -1,6 +1,7 @@
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
 
 const WASM_SOURCES = [
+  './wasm',
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm',
   'https://unpkg.com/@mediapipe/tasks-vision@0.10.14/wasm',
 ];

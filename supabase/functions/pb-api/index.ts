@@ -26,7 +26,6 @@ const CHALLENGE_COLS = 'id, code, exercise, creator_id, opponent_id, creator_rep
 
 const uidCache = new Map<string, { uid: string; exp: number }>();
 const UID_CACHE_TTL = 10 * 60 * 1000;
-const botStartedSetUids = new Set<string>();
 const leaguePointsRefreshedAt = new Map<string, number>();
 const allowEvent = createEventRateLimiter({ limit: 30, windowMs: 60000 });
 const allowRelaySync = createEventRateLimiter({ limit: 160, windowMs: 60000 });
@@ -69,6 +68,7 @@ function cleanErr(e: unknown): string {
     'quest not found', 'challenge_limit', 'workout not found', 'bad duration', 'bad reps', 'not_a_participant',
     'no_duel_tickets', 'bad session', 'bad result', 'bad room', 'bad ex', 'session_settled', 'daily_bot_limit',
     'bad match state', 'bad match', 'bad clientId', 'bad exercise', 'bad bestSet', 'bad input', 'rate_limited',
+    'bad challenge exercise', 'bad challenge context',
   ];
   for (const k of known) if (msg.includes(k)) return k;
   return 'server_error';
@@ -153,10 +153,6 @@ Deno.serve(async (req: Request) => {
         if (error || !data) return new Response(JSON.stringify({ ok: false, error: 'profile_error' }), { status: 500, headers: CORS });
         uid = data as string;
         uidCache.set(cacheKey, { uid, exp: Date.now() + UID_CACHE_TTL });
-      }
-      if (action === 'bootstrap' && !botStartedSetUids.has(uid)) {
-        botStartedSetUids.add(uid);
-        db.from('profiles').update({ bot_started: true }).eq('id', uid).is('bot_started', false).then(() => {}, () => {});
       }
     } else if (devKey && devKey === (await getSecret('dev_login_key'))) {
       const cached = uidCache.get('dev');
@@ -279,7 +275,7 @@ Deno.serve(async (req: Request) => {
           } catch (e) {
             console.error('anticheat log failed', e);
           }
-          if (['bad reps', 'bad duration', 'bad exercise', 'bad bestSet', 'bad clientId', 'bad input'].includes(clean)) {
+          if (['bad reps', 'bad duration', 'bad exercise', 'bad bestSet', 'bad clientId', 'bad input', 'bad challenge exercise', 'bad challenge context'].includes(clean)) {
             return badRequest(clean);
           }
           return Response.json({ ok: false, error: clean }, { headers: CORS });
