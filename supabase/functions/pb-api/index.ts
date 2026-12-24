@@ -3,10 +3,12 @@ import { challengeNotification, parsePushLocale } from '../_shared/pushMessages.
 import {
   createEventRateLimiter,
   isValidEventName,
+  isValidRelayRoom,
   isValidUuid,
   parseBotFinishRequest,
   parseWorkoutRequest,
   sanitizeEventProps,
+  sanitizeRelayOutbox,
   validateDuelScores,
 } from './validation.mjs';
 
@@ -27,6 +29,7 @@ const UID_CACHE_TTL = 10 * 60 * 1000;
 const botStartedSetUids = new Set<string>();
 const leaguePointsRefreshedAt = new Map<string, number>();
 const allowEvent = createEventRateLimiter({ limit: 30, windowMs: 60000 });
+const allowRelaySync = createEventRateLimiter({ limit: 160, windowMs: 60000 });
 
 function badRequest(error: string) {
   return Response.json({ ok: false, error }, { status: 400, headers: CORS });
@@ -295,6 +298,23 @@ Deno.serve(async (req: Request) => {
         const { error } = await db.from('events').insert({ user_id: uid, name: body.name, props });
         if (error) return Response.json({ ok: false, error: 'server_error' }, { headers: CORS });
         return Response.json({ ok: true }, { headers: CORS });
+      }
+
+      case 'room_relay_sync': {
+        if (!allowRelaySync(uid)) return Response.json({ ok: false, error: 'rate_limited' }, { status: 429, headers: CORS });
+        if (!isValidRelayRoom(body.room)) return badRequest('bad room');
+        const sinceId = body.sinceId === undefined || body.sinceId === null ? 0 : body.sinceId;
+        if (typeof sinceId !== 'number' || !Number.isSafeInteger(sinceId) || sinceId < 0) return badRequest('bad input');
+        const outbox = sanitizeRelayOutbox(body.outbox === undefined ? [] : body.outbox, 20);
+        if (outbox === null) return badRequest('bad input');
+        const { data, error } = await db.rpc('pb_room_relay_sync', {
+          p_user: uid, p_room: body.room, p_since: sinceId, p_outbox: outbox,
+        });
+        if (error) {
+          console.error('room_relay_sync rpc error', error);
+          return Response.json({ ok: false, error: 'server_error' }, { status: 500, headers: CORS });
+        }
+        return Response.json(data ?? { ok: false, error: 'server_error' }, { headers: CORS });
       }
 
       case 'claim_quest':

@@ -28,7 +28,6 @@ function syncTelegramInsets() {
   } catch {}
 }
 
-const FS_RELAUNCH_TS_KEY = 'pb_fs_relaunch_ts';
 const FS_HANDOFF_KEY = 'pb_fs_handoff';
 
 function consumeFullscreenHandoff() {
@@ -44,42 +43,6 @@ function consumeFullscreenHandoff() {
     if (typeof data.hash === 'string' && data.hash.startsWith('#/') && data.hash !== location.hash) {
       history.replaceState(null, '', location.pathname + (location.search || '') + data.hash);
     }
-  } catch {}
-}
-
-function relaunchToNativeFullscreen(tg: any) {
-  try {
-    if (!tg || !tg.initData || tg.isFullscreen || typeof tg.openTelegramLink !== 'function') return;
-    try {
-      const last = Number(localStorage.getItem(FS_RELAUNCH_TS_KEY) || '0');
-      if (Date.now() - last < 20000) return;
-      localStorage.setItem(FS_RELAUNCH_TS_KEY, String(Date.now()));
-    } catch {}
-
-    let sp = '';
-    try { sp = tg.initDataUnsafe?.start_param || ''; } catch {}
-    if (!sp) {
-      try { sp = new URLSearchParams(location.search).get('startapp') || sessionStorage.getItem('pb_start_param') || ''; } catch {}
-    }
-
-    try {
-      localStorage.setItem(FS_HANDOFF_KEY, JSON.stringify({
-        hash: location.hash && location.hash.startsWith('#/') ? location.hash : '',
-        sp,
-        ts: Date.now(),
-      }));
-    } catch {}
-
-    const url = sp
-      ? `https://t.me/pushupbattleapp_bot?startapp=${encodeURIComponent(sp)}&mode=fullscreen`
-      : 'https://t.me/pushupbattleapp_bot?startapp=&mode=fullscreen';
-
-    try { tg.onEvent?.('deactivated', () => { setTimeout(() => { try { tg.close(); } catch {} }, 600); }); } catch {}
-
-    tg.openTelegramLink(url);
-    setTimeout(() => {
-      try { if (!tg.isFullscreen) tg.close(); } catch {}
-    }, 3500);
   } catch {}
 }
 
@@ -121,15 +84,10 @@ export function initTelegram() {
     if (canRequestFs) {
       tg.onEvent?.('fullscreenFailed', (e: any) => {
         if (e?.error === 'UNSUPPORTED') fullscreenUnsupported = true;
-        if (e?.error && e.error !== 'ALREADY_FULLSCREEN' && e.error !== 'UNSUPPORTED' && tg.initData) {
-          relaunchToNativeFullscreen(tg);
-        }
       });
       setTimeout(tryFullscreen, 50);
       if (isDesktopClient && !tg.isFullscreen) {
-        setTimeout(() => {
-          if (!tg.isFullscreen) relaunchToNativeFullscreen(tg);
-        }, 700);
+        setTimeout(tryFullscreen, 700);
       }
       const onTap = () => {
         if (fullscreenUnsupported || tg.isFullscreen) {

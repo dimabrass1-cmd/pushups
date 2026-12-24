@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useStore } from './lib/store';
 import { clearStartParam, getStartParam } from './lib/telegram';
+import { roomStartParamToTrainRoute } from './lib/roomInvite';
 import { Mascot } from './game/mascot';
 import { HomePage } from './pages/HomePage';
 import { TrainPage } from './pages/TrainPage';
@@ -163,9 +164,9 @@ export default function App() {
     const sp = getStartParam();
     if (!sp) return;
     if (sp.startsWith('room_')) {
-      const code = sp.slice(5).replace(/[^a-zA-Z0-9]/g, '').slice(0, 20);
+      const routeToTrain = roomStartParamToTrainRoute(sp);
       clearStartParam();
-      if (code.length >= 3) go(`/train?ex=push&mode=duel&room=${code}`);
+      if (routeToTrain) go(routeToTrain);
     } else if (sp === 'train') {
       clearStartParam();
       go('/train?ex=push&mode=daily');
