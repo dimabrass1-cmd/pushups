@@ -93,3 +93,13 @@ export function createTrackEndedHandler(deps: {
     deps.onError();
   };
 }
+
+export function isTransientMatchJoinError(r: unknown): boolean {
+  if (!r || typeof r !== 'object') return false;
+  const o = r as { ok?: unknown; error?: unknown; httpStatus?: unknown; status?: unknown };
+  if (o.ok === true) return false;
+  const err = typeof o.error === 'string' ? o.error : '';
+  if (err === 'network' || err === 'timeout' || err === 'bad_json') return true;
+  const hs = typeof o.httpStatus === 'number' ? o.httpStatus : (typeof o.status === 'number' ? o.status : 0);
+  return hs >= 500;
+}

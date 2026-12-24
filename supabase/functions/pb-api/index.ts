@@ -59,6 +59,7 @@ function createUidLimiter(limit: number, windowMs: number, maxKeys = 5000): (uid
 const allowDuelInvoice = createUidLimiter(10, 10 * 60 * 1000);
 const allowAnticheatLog = createUidLimiter(5, 60000);
 const allowDuelRefund = createUidLimiter(20, 60000);
+const AVATAR_PRESET_KEYS = new Set(['spark', 'flame', 'bolt', 'crown', 'shield', 'star', 'gem', 'wave', 'leaf', 'rocket', 'sun', 'moon']);
 
 function badRequest(error: string) {
   return Response.json({ ok: false, error }, { status: 400, headers: CORS });
@@ -100,6 +101,7 @@ function cleanErr(e: unknown): string {
     'bad match state', 'bad match', 'bad clientId', 'bad exercise', 'bad bestSet', 'bad input', 'rate_limited',
     'bad challenge exercise', 'bad challenge context',
     'match_already_started', 'session_already_used', 'workout_already_challenged', 'bot_session_expired_refund',
+    'bad avatar',
   ];
   for (const k of known) if (msg.includes(k)) return k;
   return 'server_error';
@@ -368,6 +370,15 @@ Deno.serve(async (req: Request) => {
           saveProfileLocale(db, uid, body.lang),
         ]);
         return res;
+      }
+      case 'set_avatar': {
+        const raw = body.avatarKey;
+        let avatarKey: string | null = null;
+        if (raw !== null && raw !== undefined && raw !== '') {
+          if (typeof raw !== 'string' || !AVATAR_PRESET_KEYS.has(raw)) return badRequest('bad avatar');
+          avatarKey = raw;
+        }
+        return await sendRpc('pb_set_avatar', { p_user: uid, p_avatar_key: avatarKey });
       }
       case 'weekly_chest':
         return await sendRpc('pb_weekly_chest', { p_user: uid });

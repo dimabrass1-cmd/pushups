@@ -8,7 +8,7 @@ import {
 } from '../game/config.mjs';
 import { pickLine } from '../game/mascotLines.mjs';
 import { useI18n } from '../lib/i18n';
-import { sanitizePeerAvatarUrl } from '../lib/avatarUrl';
+import { resolveAvatarSrc } from '../lib/avatarUrl';
 
 const EX_NAMES = EXERCISE_NAMES as unknown as Record<string, string>;
 
@@ -191,7 +191,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
   }
 
   const heroName = profile.displayName || tr('train.youLabel');
-  const safeAvatar = sanitizePeerAvatarUrl(profile.avatarUrl);
+  const safeAvatar = resolveAvatarSrc(profile.avatarKey, profile.avatarUrl);
   const weekDuels = Math.min(5, Math.max(0, Number(profile.weekDuels ?? 0)));
   const goalDays = Number(WEEK_CHEST_GOAL_DAYS) || 4;
   const maxFreezes = Number(MAX_FREEZES) || 2;

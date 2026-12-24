@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useStore } from '../lib/store';
 import { openTelegramLink, haptic } from '../lib/telegram';
 import { useI18n, LANGUAGES } from '../lib/i18n';
+import { AVATAR_PRESETS, presetAvatarPath, resolveAvatarSrc, sanitizePeerAvatarUrl } from '../lib/avatarUrl';
 import { Mascot } from '../game/mascot';
 import {
   xpProgress, eloTier, EXERCISE_NAMES, ACHIEVEMENTS, getAchievementProgress,
@@ -79,11 +80,13 @@ function Toggle({ checked, disabled, onChange, label }: {
 export function ProfilePage({ go, search }: { go: (to: string) => void; search?: Record<string, string> }) {
   const { t: tr, lang, setLang, isRtl } = useI18n();
   const {
-    ready, profile, saveSettings, calibrate, pushToast, refresh, recentWorkouts,
+    ready, profile, saveSettings, setAvatar, calibrate, pushToast, refresh, recentWorkouts,
     unlockedAchievements, weekActiveDays, achievementStats,
   } = useStore();
 
   const [tab, setTab] = useState<Tab>(() => tabFromSearch(search));
+  const [showAvatarPicker, setShowAvatarPicker] = useState(false);
+  const [avatarSaving, setAvatarSaving] = useState(false);
 
   const [basePush, setBasePush] = useState('8');
   const [baseSquat, setBaseSquat] = useState('10');
@@ -224,9 +227,6 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
     const next = !soundOn;
     setSoundOn(next);
     try { localStorage.setItem('pb_sound_v1', next ? '1' : '0'); } catch {}
-    if (!next && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try { window.speechSynthesis.cancel(); } catch {}
-    }
     haptic('light');
   };
 
@@ -242,6 +242,23 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
   const openAchCount = achRows.filter((r) => r.open).length;
 
   const shownWorkouts = recentWorkouts.slice(0, showAllWorkouts ? 8 : 5);
+  const currentAvatarSrc = profile ? resolveAvatarSrc(profile.avatarKey, profile.avatarUrl) : null;
+  const tgAvatarSrc = sanitizePeerAvatarUrl(profile.avatarUrl);
+  const fallbackLetter = (profile.displayName || tr('nav.profile')).slice(0, 1).toUpperCase();
+
+  const handleSelectAvatar = async (key: string | null) => {
+    if (avatarSaving) return;
+    setAvatarSaving(true);
+    haptic('light');
+    const ok = await setAvatar(key);
+    setAvatarSaving(false);
+    if (ok) {
+      pushToast(tr('profile.avatarSaved'), 'good');
+      setShowAvatarPicker(false);
+    } else {
+      pushToast(tr('common.error'), 'warn');
+    }
+  };
 
   const renderWorkoutRow = (w: (typeof recentWorkouts)[number]) => {
     let dateStr = w.created_at;
@@ -274,6 +291,111 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
       <div className="row between mb12" style={{ padding: '0 2px' }}>
         <div className="h1" style={{ fontSize: 21, wordBreak: 'break-word' }}>{profile.displayName || tr('nav.profile')}</div>
         {profile.username && <span className="muted small" dir="ltr">@{profile.username}</span>}
+      </div>
+
+      <div className="card" style={{ marginTop: 12, padding: 14 }}>
+        <div className="row between" style={{ alignItems: 'center', gap: 12 }}>
+          <div className="row" style={{ alignItems: 'center', gap: 12, minWidth: 0 }}>
+            {currentAvatarSrc ? (
+              <img
+                src={currentAvatarSrc}
+                alt=""
+                referrerPolicy="no-referrer"
+                style={{ width: 76, height: 76, borderRadius: '50%', objectFit: 'cover', border: '3px solid #4ade80', flexShrink: 0 }}
+              />
+            ) : (
+              <div
+                style={{
+                  width: 76, height: 76, borderRadius: '50%', background: 'rgba(74,222,128,.16)',
+                  border: '3px solid #4ade80', color: '#86efac', display: 'flex',
+                  alignItems: 'center', justifyContent: 'center', fontSize: 30, fontWeight: 900, flexShrink: 0,
+                }}
+              >
+                {fallbackLetter}
+              </div>
+            )}
+            <div style={{ minWidth: 0 }}>
+              <div className="bold" style={{ fontSize: 15 }}>{tr('profile.avatarTitle')}</div>
+              <div className="muted small">{profile.displayName}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ minHeight: 44, flexShrink: 0 }}
+            aria-expanded={showAvatarPicker}
+            onClick={() => setShowAvatarPicker((v) => !v)}
+          >
+            {tr('profile.avatarEdit')}
+          </button>
+        </div>
+
+        {showAvatarPicker && (
+          <div className="card mt12" style={{ padding: 14, background: 'rgba(8,13,24,.45)' }}>
+            <div className="row between mb12" style={{ alignItems: 'center' }}>
+              <div className="h2" style={{ fontSize: 16 }}>{tr('profile.avatarTitle')}</div>
+              {avatarSaving && <span className="muted small">…</span>}
+            </div>
+
+            <button
+              type="button"
+              disabled={avatarSaving}
+              onClick={() => { void handleSelectAvatar(null); }}
+              style={{
+                width: '100%', minHeight: 56, display: 'flex', alignItems: 'center', gap: 12,
+                padding: '10px 12px', borderRadius: 16, cursor: 'pointer', textAlign: 'start',
+                background: 'rgba(255,255,255,0.05)',
+                border: `2px solid ${!profile.avatarKey ? '#4ade80' : 'rgba(255,255,255,0.14)'}`,
+              }}
+            >
+              {tgAvatarSrc ? (
+                <img
+                  src={tgAvatarSrc}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  style={{ width: 40, height: 40, borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }}
+                />
+              ) : (
+                <div
+                  style={{
+                    width: 40, height: 40, borderRadius: '50%', background: 'rgba(74,222,128,.16)',
+                    color: '#86efac', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    fontSize: 17, fontWeight: 900, flexShrink: 0,
+                  }}
+                >
+                  {fallbackLetter}
+                </div>
+              )}
+              <span className="bold" style={{ fontSize: 14, color: '#fff' }}>{tr('profile.avatarTelegram')}</span>
+            </button>
+
+            <div className="mt12" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 10 }}>
+              {AVATAR_PRESETS.map((k) => {
+                const selected = profile.avatarKey === k;
+                return (
+                  <button
+                    key={k}
+                    type="button"
+                    disabled={avatarSaving}
+                    aria-pressed={selected}
+                    onClick={() => { void handleSelectAvatar(k); }}
+                    style={{
+                      padding: 3, minHeight: 44, aspectRatio: 1, borderRadius: 18, cursor: 'pointer',
+                      background: 'rgba(255,255,255,0.04)',
+                      border: `2px solid ${selected ? '#4ade80' : 'rgba(255,255,255,0.14)'}`,
+                    }}
+                  >
+                    <img
+                      src={presetAvatarPath(k) || ''}
+                      alt=""
+                      style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 13, display: 'block' }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="seg">

@@ -2,6 +2,7 @@ import { SUPABASE_ANON_KEY, SUPABASE_URL } from './env';
 import { getInitData } from './telegram';
 import { getLang } from './i18n';
 import { shouldAttemptInitDataReload } from './authRecovery';
+import { withHttpStatus } from './apiResponse';
 
 const ENDPOINT = `${SUPABASE_URL}/functions/v1/pb-api`;
 
@@ -56,7 +57,7 @@ export function apiCall<T = any>(action: string, payload: Record<string, unknown
         signal: ctrl.signal,
       });
       const j = await res.json().catch(() => ({ ok: false, error: 'bad_json' }));
-      const out = j && typeof j === 'object' && !Array.isArray(j) ? { ...j, status: res.status } : j;
+      const out = withHttpStatus(j, res.status);
       if (out?.error === 'bad_init_data' && initData) {
         try {
           const rawLast = sessionStorage.getItem('pb_init_reload_at');

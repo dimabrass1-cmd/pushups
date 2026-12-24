@@ -10,7 +10,7 @@ import { haptic, shareUrl, copyText, tgUserName, getInitData } from '../lib/tele
 import { SUPABASE_URL } from '../lib/env';
 import {
   buildLeaverSurrenderPayload, createTrackEndedHandler, isAllowedRelayControlMessage,
-  shouldRefundOnPollError, shouldRetryReportOnError, shouldSendLeaverSurrender,
+  isTransientMatchJoinError, shouldRefundOnPollError, shouldRetryReportOnError, shouldSendLeaverSurrender,
 } from '../lib/matchExit';
 import type { ChallengeInfo, Quest, WorkoutResult } from '../lib/types';
 import { getSharedLandmarker, preloadPoseModel } from '../lib/posePreload';
@@ -41,7 +41,7 @@ import type { DetectResult } from '../pose/drawPose';
 import { camErrorText, isModelLoadError, openCameraStream, stopMediaStream } from '../pose/cameraController';
 import { WorkoutResultModal } from '../components/train/WorkoutResultModal';
 import { DuelResultModal } from '../components/train/DuelResultModal';
-import { sanitizePeerAvatarUrl } from '../lib/avatarUrl';
+import { allowedAvatarImgSrc, resolveAvatarSrc, sanitizePeerAvatarUrl } from '../lib/avatarUrl';
 
 export function TrainPage({ search, go }: { search: Record<string, string>; go: (to: string) => void }) {
   const { t: tr, isRtl } = useI18n();
@@ -85,7 +85,10 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const cameraOnRef = useRef(false);
   const [camStatus, setCamStatus] = useState<CamStatus>('off');
   const [camError, setCamError] = useState<string | null>(null);
-  const { soundOn, toggleSound, unlockAudio, playTone, speak } = useAudioFeedback();
+  const {
+    soundOn, toggleSound, unlockAudio, playTone,
+    playRepChime, playCountdownTick, playStartCue, playFinishCue,
+  } = useAudioFeedback();
 
   const [hud, setHud] = useState<HudState>(INITIAL_HUD);
   const [goalDone, setGoalDone] = useState(false);
@@ -470,7 +473,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                 prevEngineRepsRef.current = engReps;
                 myRepsRef.current = engReps;
                 if (!startedAtRef.current) startedAtRef.current = Date.now();
-                playTone(880, 1180, 0.08, 0.18);
+                playRepChime();
                 haptic('light');
                 if (curSet < prevCurSetRef.current) milestonesRef.current = new Set();
                 prevCurSetRef.current = curSet;
@@ -512,7 +515,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     } finally {
       if (loopRunningRef.current) rafRef.current = requestAnimationFrame((t) => loopBody(t));
     }
-  }, [playTone, pushHud, sendPeer]);
+  }, [playRepChime, pushHud, sendPeer]);
 
   const startLoop = useCallback(() => {
     if (loopRunningRef.current) return;
@@ -836,6 +839,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         pid: profileRef.current?.id || null,
         room: rk,
         av: sanitizePeerAvatarUrl(profileRef.current?.avatarUrl) || null,
+        avk: profileRef.current?.avatarKey || null,
       });
       sendPeer({ t: 'n', n: myRepsRef.current });
 
@@ -1080,6 +1084,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       pid: profileRef.current?.id || null,
       room: sanitizeRoomKey('goypadal-' + roomCodeRef.current),
       av: sanitizePeerAvatarUrl(profileRef.current?.avatarUrl) || null,
+      avk: profileRef.current?.avatarKey || null,
     });
     void flush();
 
@@ -1111,7 +1116,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         setCountdownNum(null);
         setRoundPhaseBoth('active');
         playTone(660, 1320, 0.25, 0.2);
-        speak(tr('auto.train.speechStart', undefined, 'Старт!'));
+        playStartCue();
         return;
       }
       const sec = Math.max(1, Math.ceil(rem / 1000));
@@ -1119,7 +1124,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         lastCountdownSecRef.current = sec;
         setCountdownNum(sec);
         playTone(640, 640, 0.07, 0.14);
-        speak(String(sec));
+        playCountdownTick();
       }
       return;
     }
@@ -1140,7 +1145,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         setRoundPhaseBoth('finished');
         setTimeLeft(0);
         playTone(520, 880, 0.3, 0.18);
-        speak(tr('auto.train.speechFinish', undefined, 'Финиш!'));
+        playFinishCue();
         if (oppFinishedRef.current || !connRef.current?.open) {
           finalizeRoundRef.current({ reason: 'time' });
         } else {
@@ -1233,7 +1238,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         pushToast(trRef.current('auto.train.roundStartsEnableCam', undefined, 'Раунд стартует! Быстрее включи камеру'), 'warn');
       }
       playTone(640, 640, 0.07, 0.14);
-      speak('5');
+      playCountdownTick();
     };
     beginCountdownRef.current = (sendStart = true) => beginCountdown(sendStart);
 
@@ -1260,14 +1265,24 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       ticketSessionIdRef.current = null;
       ticketSessionPromiseRef.current = null;
       const candidateSessionId = isMatchCreator && stake ? genUuid() : null;
-      const trackedPromise = Promise.resolve().then(() => isMatchCreator
-        ? createDuelMatch({
+      const trackedPromise = Promise.resolve().then(async () => {
+        if (isMatchCreator) {
+          return createDuelMatch({
             ex: exRef.current,
             matchId: candidateMid,
             ...(candidateSessionId ? { sessionId: candidateSessionId } : {}),
             stake,
-          })
-        : joinDuelMatch({ matchId: candidateMid, ex: exRef.current, stake }));
+          });
+        }
+        let r: any = await joinDuelMatch({ matchId: candidateMid, ex: exRef.current, stake });
+        for (let attempt = 1; attempt < 3 && !isJoinStatusAcceptable(r) && isTransientMatchJoinError(r); attempt++) {
+          if (unmountedRef.current || seq !== roundStartSeqRef.current) break;
+          await new Promise<void>((resolve) => setTimeout(resolve, 600));
+          if (unmountedRef.current || seq !== roundStartSeqRef.current) break;
+          r = await joinDuelMatch({ matchId: candidateMid, ex: exRef.current, stake });
+        }
+        return r;
+      });
       duelMatchPromiseRef.current = { key: `${isMatchCreator ? 'create' : 'join'}:${candidateMid}`, promise: trackedPromise };
 
       void (async () => {
@@ -1285,7 +1300,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             const refundSid = r && typeof r.sessionId === 'string' && r.sessionId
               ? r.sessionId
               : candidateSessionId;
-            if (!isMatchCreator && remoteMatchId) sendPeer({ t: 'join_failed', mid: candidateMid });
+            if (!isMatchCreator && remoteMatchId) sendPeer({ t: 'join_failed', mid: candidateMid, reason: typeof r?.error === 'string' ? r.error.slice(0, 40) : 'network' });
             resetDuelMatchBinding();
             if (refundSid) void refundDuelTicket(refundSid);
             setRoundPhaseBoth('idle');
@@ -1326,7 +1341,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         } catch {
           if (!unmountedRef.current && seq === roundStartSeqRef.current) {
             const refundSid = candidateSessionId;
-            if (!isMatchCreator && remoteMatchId) sendPeer({ t: 'join_failed', mid: candidateMid });
+            if (!isMatchCreator && remoteMatchId) sendPeer({ t: 'join_failed', mid: candidateMid, reason: 'network' });
             resetDuelMatchBinding();
             if (refundSid) void refundDuelTicket(refundSid);
             setRoundPhaseBoth('idle');
@@ -1342,12 +1357,18 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     }
 
     beginCountdown(true);
-  }, [clearEloPoll, clearRoundTimers, createDuelMatch, joinDuelMatch, pushHud, pushToast, refundDuelTicket, resetDuelMatchBinding, sendPeer, setRoundPhaseBoth, speak, unlockAudio]);
+  }, [clearEloPoll, clearRoundTimers, createDuelMatch, joinDuelMatch, playCountdownTick, pushHud, pushToast, refundDuelTicket, resetDuelMatchBinding, sendPeer, setRoundPhaseBoth, unlockAudio]);
   itRef.current = it;
 
   // Expose host start without sending duplicate start from guest auto actions
   const hostStartRound = () => {
-    if (modeRef.current === 'duel' && !isHostRoundRef.current) return;
+    if ((modeRef.current === 'duel' || modeRef.current === 'ranked') && !botMatchRef.current && !isHostRoundRef.current) {
+      if (autoStartTimerRef.current == null && !myReady) {
+        sendPeer({ t: 'ready' });
+      }
+      setStatusText(trRef.current('auto.train.guestWaitHostNote', undefined, 'Ты в роли гостя — создатель комнаты запустит раунд.'));
+      return;
+    }
     itRef.current();
   };
 
@@ -1600,7 +1621,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     switch (e.t) {
       case 'hi': {
         setOppName(String(e.name || '').slice(0, 24));
-        setOppAvatar(sanitizePeerAvatarUrl(e.av));
+        setOppAvatar(resolveAvatarSrc(e.avk, e.av));
         if (Number.isFinite(e.r)) setOppElo(Math.max(0, Math.min(4000, e.r | 0)));
         oppPidRef.current = typeof e.pid === 'string' && e.pid ? e.pid : null;
         if (typeof e.room === 'string' && e.room.trim()) roomKeyRef.current = sanitizeRoomKey(e.room);
@@ -1667,8 +1688,13 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         resetDuelMatchBinding();
         if (sid) void refundDuelTicket(sid);
         setRoundPhaseBoth('idle');
-        pushToast(tr('common.networkError'), 'warn');
-        setStatusText(tr('common.networkError'));
+        if (e.reason === 'no_duel_tickets') {
+          pushToast(tr('tickets.noTicketsToast'), 'info');
+          setStatusText(tr('tickets.noTicketsToast'));
+        } else {
+          pushToast(tr('common.networkError'), 'warn');
+          setStatusText(tr('common.networkError'));
+        }
         break;
       }
       case 'final': {
@@ -2223,7 +2249,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     go(mode === 'duel' || mode === 'ranked' ? '/duel' : '/');
   };
 
-  // Full unmount cleanup — camera tracks, RAF, peers, timers (speech/audio cleaned up in useAudioFeedback, shared model stays alive)
+  // Full unmount cleanup — camera tracks, RAF, peers, timers (audio cleaned up in useAudioFeedback, shared model stays alive)
   useEffect(() => {
     return () => {
       sendLeaverSurrenderKeepalive();
@@ -2336,7 +2362,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     </svg>
   );
   const renderHexAvatar = (src: string | null | undefined, ring: string, fallback: string) => {
-    const safeSrc = sanitizePeerAvatarUrl(src);
+    const safeSrc = allowedAvatarImgSrc(src);
     return (
       <div style={{ width: 68, height: 76, background: ring, clipPath: hexClip, padding: 3, boxSizing: 'border-box', flexShrink: 0 }}>
         <div style={{ width: '100%', height: '100%', background: '#1f2433', clipPath: hexClip, overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -2769,7 +2795,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 8 }}>
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 0, flex: 1 }}>
-                {renderHexAvatar(profile?.avatarUrl, '#4ade80', myName.trim().slice(0, 1).toUpperCase())}
+                {renderHexAvatar(profile ? resolveAvatarSrc(profile.avatarKey, profile.avatarUrl) : null, '#4ade80', myName.trim().slice(0, 1).toUpperCase())}
                 <div style={{ fontWeight: 700, fontSize: 12.5, color: '#ffffff', maxWidth: 105, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 4 }}>{myName}</div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 700, color: '#fbbf24', marginTop: 1 }}>
                   {renderShield('#fbbf24')}

@@ -10,3 +10,29 @@ export function sanitizePeerAvatarUrl(value: unknown): string | null {
   if (host === EXPECTED_SUPABASE_HOST && u.pathname.startsWith('/storage/v1/object/public/')) return u.toString();
   return null;
 }
+
+export const AVATAR_PRESETS = ['spark', 'flame', 'bolt', 'crown', 'shield', 'star', 'gem', 'wave', 'leaf', 'rocket', 'sun', 'moon'] as const;
+export type AvatarPresetKey = typeof AVATAR_PRESETS[number];
+
+const PRESET_SRCS = new Set<string>(AVATAR_PRESETS.map((k) => `./img/avatars/p_${k}.svg`));
+
+export function isAvatarPresetKey(value: unknown): value is AvatarPresetKey {
+  return typeof value === 'string' && (AVATAR_PRESETS as readonly string[]).includes(value);
+}
+
+export function presetAvatarPath(key: unknown): string | null {
+  return isAvatarPresetKey(key) ? './img/avatars/p_' + key + '.svg' : null;
+}
+
+export function isPresetAvatarSrc(src: unknown): boolean {
+  return typeof src === 'string' && PRESET_SRCS.has(src);
+}
+
+export function resolveAvatarSrc(avatarKey: unknown, avatarUrl: unknown): string | null {
+  return presetAvatarPath(avatarKey) || sanitizePeerAvatarUrl(avatarUrl);
+}
+
+export function allowedAvatarImgSrc(src: unknown): string | null {
+  if (isPresetAvatarSrc(src)) return src as string;
+  return sanitizePeerAvatarUrl(src);
+}

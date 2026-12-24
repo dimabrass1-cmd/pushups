@@ -3,6 +3,7 @@ export interface Profile {
   username: string;
   displayName: string;
   avatarUrl: string | null;
+  avatarKey?: string | null;
   telegramId: number | null;
   xp: number;
   level: number;

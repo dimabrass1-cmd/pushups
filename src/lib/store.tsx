@@ -32,6 +32,7 @@ export interface StoreShape {
   useRecovery: () => Promise<boolean>;
   calibrate: (push: number, squat: number, situp: number) => Promise<boolean>;
   saveSettings: (opts: { tz?: string; pushEnabled?: boolean; pushHour?: number }) => Promise<boolean>;
+  setAvatar: (avatarKey: string | null) => Promise<boolean>;
   claimChest: () => Promise<any | null>;
   duelTickets: number;
   startDuelSession: (args: { sessionId: string; ex: string; isBot?: boolean; botElo?: number }) => Promise<any>;
@@ -619,6 +620,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return leagueInflightRef.current;
   }, []);
 
+  const setAvatar = useCallback(async (avatarKey: string | null) => {
+    try {
+      const r: any = await apiCall('set_avatar', { avatarKey });
+      if (r?.ok && r.profile) {
+        applyProfile(r.profile);
+        if (typeof r.profile.duelTickets === 'number') updateDuelTickets(r.profile.duelTickets);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }, [applyProfile, updateDuelTickets]);
+
   const duelHistory = useCallback(async (force?: boolean) => {
     const cached = duelHistoryCacheRef.current;
     if (!force && cached && Date.now() - cached.ts < DUEL_HISTORY_TTL) return cached.data;
@@ -643,7 +658,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     weekActiveDays, weekChestReady, weekChestClaimed, weekStart,
     recentWorkouts, challenges, incomingChallenge,
     clearIncomingChallenge: () => setIncomingChallenge(null),
-    claimQuest, buyFreeze, useRecovery, calibrate, saveSettings,
+    claimQuest, buyFreeze, useRecovery, calibrate, saveSettings, setAvatar,
     claimChest, recordWorkout, reportDuel, createChallenge, getChallenge, getLeague, duelHistory,
     duelTickets: profile ? (profile.duelTickets ?? 3) : 3,
     startDuelSession, startDailyBotSession, createDuelMatch, joinDuelMatch, reportBotDuel, refundDuelTicket, getDuelTickets,
@@ -652,7 +667,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }), [
     ready, offline, error, profile, serverDate, yesterdayReps, achievementStats, quests, unlockedAchievements,
     weekActiveDays, weekChestReady, weekChestClaimed, weekStart, recentWorkouts, challenges, incomingChallenge,
-    claimQuest, buyFreeze, useRecovery, calibrate, saveSettings, claimChest,
+    claimQuest, buyFreeze, useRecovery, calibrate, saveSettings, setAvatar, claimChest,
     recordWorkout, reportDuel, createChallenge, getChallenge, getLeague, duelHistory,
     startDuelSession, startDailyBotSession, createDuelMatch, joinDuelMatch, reportBotDuel, refundDuelTicket, getDuelTickets, refresh,
     toasts, pushToast, dismissToast, celebration, mascotLine, mascotMood, mascotSay, track,
