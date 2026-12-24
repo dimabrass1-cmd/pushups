@@ -139,8 +139,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const [isBotMatch, setIsBotMatch] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const bgVideoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const stageRef = useRef<HTMLDivElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const landmarkerRef = useRef<PoseLandmarker | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -405,13 +405,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const loopBody = useCallback((nowPerf: number) => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
-    const stage = stageRef.current;
     const lmEngine = landmarkerRef.current;
 
-    if (video && canvas && stage) {
+    if (video && canvas) {
       const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const bw = Math.max(1, Math.round(stage.clientWidth * dpr));
-      const bh = Math.max(1, Math.round(stage.clientHeight * dpr));
+      const bw = Math.max(1, Math.round(video.clientWidth * dpr));
+      const bh = Math.max(1, Math.round(video.clientHeight * dpr));
       if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
     }
 
@@ -486,7 +485,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           ctx, canvas, latestLmRef.current, video.videoWidth, video.videoHeight,
           showIssue ? hudCacheRef.current.formOk : true,
           showIssue ? hudCacheRef.current.formIssue : null,
-          duelFullscreenCamRef.current ? 'cover' : 'contain',
+          'contain',
         );
       }
     }
@@ -2076,14 +2075,26 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const duelLike = mode === 'duel' || mode === 'ranked';
   const roundBusy = roundPhase === 'countdown' || roundPhase === 'active';
   const duelFullscreenCam = duelLike && roundBusy && cameraOn;
-  const duelFullscreenCamRef = useRef(duelFullscreenCam);
-  duelFullscreenCamRef.current = duelFullscreenCam;
   useEffect(() => {
     if (!duelFullscreenCam) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => { document.body.style.overflow = prevOverflow; };
   }, [duelFullscreenCam]);
+  useEffect(() => {
+    const bg = bgVideoRef.current;
+    if (!duelFullscreenCam || !bg) return;
+    const s = streamRef.current;
+    if (s) {
+      bg.srcObject = s;
+      bg.muted = true;
+      bg.playsInline = true;
+      void bg.play().catch(() => {});
+    }
+    return () => {
+      try { bg.pause(); bg.srcObject = null; } catch { /* ignore */ }
+    };
+  }, [duelFullscreenCam, cameraOn]);
   const myName = profile?.displayName || tgUserName() || tr('train.youLabel');
   const ropePct = hud.reps + oppReps > 0 ? Math.max(4, Math.min(96, (hud.reps / (hud.reps + oppReps)) * 100)) : 50;
   const mainQuest: Quest | undefined = quests.find((q) => q.code === 'main');
@@ -2435,7 +2446,6 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
       {/* Camera stage: video + canvas mirrored together; HUD outside mirror wrapper */}
       <div
-        ref={stageRef}
         className="cam-stage"
         style={duelFullscreenCam ? {
           position: 'fixed', inset: 0, zIndex: 20, width: '100vw', height: '100dvh',
@@ -2450,7 +2460,27 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           border: '1px solid rgba(255,255,255,.09)',
         }}
       >
-        <div style={{ position: 'absolute', inset: 0, transform: 'scaleX(-1)' }}>
+        {duelFullscreenCam && (
+          <video
+            ref={bgVideoRef}
+            playsInline
+            muted
+            style={{
+              position: 'absolute', top: -40, left: -40, width: 'calc(100% + 80px)', height: 'calc(100% + 80px)',
+              objectFit: 'cover', filter: 'blur(26px) brightness(0.78)', transform: 'scaleX(-1)', pointerEvents: 'none',
+            }}
+          />
+        )}
+        <div
+          style={duelFullscreenCam
+            ? {
+              position: 'absolute', left: 0, right: 0,
+              top: 'calc(max(8px, var(--tg-top-inset, 0px)) + 264px)',
+              bottom: 'calc(146px + max(env(safe-area-inset-bottom, 0px), var(--tg-bottom-inset, 0px)))',
+              transform: 'scaleX(-1)',
+            }
+            : { position: 'absolute', inset: 0, transform: 'scaleX(-1)' }}
+        >
           <video
             ref={videoRef}
             playsInline
@@ -2459,7 +2489,11 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
               const v = e.currentTarget;
               if (v.videoWidth && v.videoHeight) setVideoAspect(v.videoWidth / v.videoHeight);
             }}
-            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: duelFullscreenCam ? 'cover' : 'contain' }}
+            style={{
+              position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain',
+              borderRadius: duelFullscreenCam ? 18 : 0, background: duelFullscreenCam ? 'transparent' : '#070b14',
+              boxShadow: duelFullscreenCam ? '0 10px 30px rgba(0,0,0,.35)' : undefined,
+            }}
           />
           <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
         </div>
