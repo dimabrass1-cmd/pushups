@@ -22,6 +22,8 @@ export interface Profile {
   baselines: { push: number; squat: number; situp: number };
   onboarded: boolean;
   streakCurrent: number;
+  streakToday?: boolean;
+  weekDuels?: number;
   streakBest: number;
   streakFreezes: number;
   equipped: Record<string, string | null>;

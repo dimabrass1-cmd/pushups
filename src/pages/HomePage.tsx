@@ -190,6 +190,8 @@ export function HomePage({ go }: { go: (to: string) => void }) {
     );
   }
 
+  const heroName = profile.displayName || tr('train.youLabel');
+  const weekDuels = Math.min(5, Math.max(0, Number(profile.weekDuels ?? 0)));
   const goalDays = Number(WEEK_CHEST_GOAL_DAYS) || 4;
   const maxFreezes = Number(MAX_FREEZES) || 2;
   const freezeCost = Number(STREAK_FREEZE_COST) || 150;
@@ -303,6 +305,109 @@ export function HomePage({ go }: { go: (to: string) => void }) {
             </button>
             <button type="button" className="btn btn-dark" onClick={() => clearIncomingChallenge()}>
               {tr('common.close')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {profile && (
+        <div
+          className="card mt12"
+          style={{
+            border: '1px solid rgba(74,222,128,.35)',
+            background: 'linear-gradient(135deg, rgba(34,197,94,.16), rgba(251,191,36,.08)), #1c2638',
+            borderRadius: 24,
+            padding: 16,
+          }}
+        >
+          <div className="row between" style={{ alignItems: 'center' }}>
+            <span style={{ textTransform: 'uppercase', fontSize: 12, fontWeight: 900, letterSpacing: '.08em', color: '#86efac' }}>
+              {tr('daily.heroTitle')}
+            </span>
+            <span className="chip chip-gold">{tr('daily.minutes60')}</span>
+          </div>
+
+          <div className="row" style={{ marginTop: 10, alignItems: 'center', gap: 12 }}>
+            <div style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 34, color: '#fbbf24', lineHeight: 1, whiteSpace: 'nowrap', flexShrink: 0 }}>
+              🔥 {profile.streakCurrent}
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span className="small muted">{tr('home.streakLabel')}</span>
+              <span style={{ fontWeight: 800, fontSize: 14, color: profile.streakToday ? '#4ade80' : '#fbbf24' }}>
+                {profile.streakToday ? tr('daily.streakKeepTitle') : tr('daily.streakNeedDuel')}
+              </span>
+            </div>
+          </div>
+
+          <div
+            style={{
+              marginTop: 12, padding: '12px 14px', borderRadius: 18,
+              background: 'rgba(8,13,24,.45)', display: 'flex', alignItems: 'center',
+              justifyContent: 'space-between', gap: 10,
+            }}
+          >
+            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+              {profile.avatarUrl ? (
+                <img src={profile.avatarUrl} alt="" style={{ width: 48, height: 48, borderRadius: '50%', objectFit: 'cover' }} />
+              ) : (
+                <div
+                  style={{
+                    width: 48, height: 48, borderRadius: '50%', background: 'rgba(74,222,128,.16)',
+                    border: '1px solid rgba(74,222,128,.35)', color: '#86efac', display: 'flex',
+                    alignItems: 'center', justifyContent: 'center', fontSize: 20, fontWeight: 900,
+                  }}
+                >
+                  {heroName.slice(0, 1).toUpperCase()}
+                </div>
+              )}
+              <div className="bold" style={{ marginTop: 6, fontSize: 12.5, color: '#fff' }}>{tr('train.youLabel')}</div>
+              <div className="muted" style={{ fontSize: 11 }}>ELO {profile.elo ?? 1000}</div>
+            </div>
+
+            <div style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 24, color: '#fbbf24' }}>VS</div>
+
+            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+              <Mascot size={50} mood="hype" />
+              <div className="bold" style={{ marginTop: 4, fontSize: 12.5, color: '#fff' }}>{tr('auto.duel.opponentCapital')}</div>
+              <div className="muted" style={{ marginTop: 2, fontSize: 10, lineHeight: 1.25, textAlign: 'center' }}>
+                {tr('daily.opponentSub')}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ marginTop: 10, padding: '10px 12px', borderRadius: 14, background: 'rgba(255,255,255,.04)' }}>
+            <div style={{ textTransform: 'uppercase', fontSize: 10.5, fontWeight: 800, letterSpacing: '.06em', color: '#93c5fd' }}>
+              {tr('daily.taskLabel')}
+            </div>
+            <div className="bold" style={{ marginTop: 2, fontSize: 15 }}>
+              {profile.streakToday ? tr('daily.taskTitleDone') : tr('daily.taskTitleTodo')}
+            </div>
+            <div className="muted" style={{ marginTop: 3, fontSize: 11.5 }}>{tr('daily.taskRule')}</div>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-gold btn-block mt12"
+            style={{ fontSize: 18, padding: '14px 18px' }}
+            onClick={() => { haptic('medium'); go('/train?ex=push&mode=ranked&daily=1'); }}
+          >
+            {tr('daily.ctaFight')}
+          </button>
+
+          <div style={{ marginTop: 12 }}>
+            <div className="small muted bold">{tr('daily.weekProgress', { cur: weekDuels, goal: 5 })}</div>
+            <div className="bar mt8" style={{ height: 10 }}>
+              <i style={{ width: `${Math.min(100, (weekDuels / 5) * 100)}%` }} />
+            </div>
+          </div>
+
+          <div style={{ textAlign: 'center' }}>
+            <button
+              type="button"
+              onClick={() => { haptic('light'); go('/train?ex=push&mode=duel'); }}
+              style={{ border: 0, background: 'transparent', color: '#7dd3fc', fontSize: 12, fontWeight: 700, padding: '8px 0 0', cursor: 'pointer' }}
+            >
+              {tr('daily.inviteFriend')}
             </button>
           </div>
         </div>
@@ -494,6 +599,18 @@ export function HomePage({ go }: { go: (to: string) => void }) {
           <span className="bold" style={{ fontSize: 15.5 }}>{tr('home.streakAndRecovery')}</span>
           <span className="small muted">🔥 {profile.streakCurrent} · ❄️ {profile.streakFreezes}</span>
         </summary>
+
+        <div className="mt12" style={{ background: 'rgba(255,255,255,.03)', borderRadius: 12, padding: '10px 12px' }}>
+          <div className="small bold" style={{ color: profile.streakToday ? '#4ade80' : '#fbbf24', fontSize: 12.5 }}>
+            {profile.streakToday ? tr('train.streakTodayDone') : tr('train.streakPlayDuel')}
+          </div>
+          <div className="muted" style={{ fontSize: 11.5, marginTop: 4 }}>{tr('train.streakFromDuelsNote')}</div>
+          {!profile.streakToday && (
+            <button type="button" className="btn btn-primary btn-sm mt8" onClick={() => { haptic('light'); go('/duel'); }}>
+              {tr('duel.playNow')}
+            </button>
+          )}
+        </div>
 
         <div className="grid2 mt12">
           <div style={{ background: 'rgba(251,146,60,.09)', borderRadius: 12, padding: '10px 12px' }}>

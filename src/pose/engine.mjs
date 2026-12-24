@@ -17,6 +17,17 @@ export const DEFAULT_CFG = {
     uprightDisarmMs: 380,
     dropoutResetMs: 900,
     minHipInteriorDeg: 142,
+    minKneeInteriorDeg: 148,
+    minOtherKneeInteriorDeg: 140,
+    minOtherHipInteriorDeg: 136,
+    minKnee2dDeg: 130,
+    minHip2dDeg: 130,
+    minThighTorsoRatio: 0.42,
+    minHipAnkleTorsoRatio: 1.02,
+    maxShSepTorso: 0.86,
+    minKneeVis: 0.36,
+    minAnkleVis: 0.30,
+    legDisarmMs: 380,
   },
   squat: {
     upKnee: 148,
@@ -57,6 +68,14 @@ function vis(p, min = 0.5) {
   return !!p && Number.isFinite(p.x) && Number.isFinite(p.y) && (p.visibility ?? 1) >= min;
 }
 
+function finiteW(p) {
+  return !!p && Number.isFinite(p.x) && Number.isFinite(p.y) && (p.z === undefined || Number.isFinite(p.z));
+}
+
+function dist3(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+}
+
 function meanFinite(arr) {
   const f = arr.filter(Number.isFinite);
   return f.length ? f.reduce((s, v) => s + v, 0) / f.length : NaN;
@@ -73,13 +92,13 @@ export class RepEngine {
     this.overrides = overrides || {};
     this.exercise = exercise;
     this.cfg = { ...DEFAULT_CFG[exercise], ...this.overrides };
-    this.viewMode = 'auto'; // push camera placement: 'auto' | 'side' | 'front'
+    this.viewMode = exercise === 'push' ? 'side' : 'auto'; // pushups require side/semi-side view with legs visible
     this.resolvedView = 'side';
     this.reset(false);
   }
 
   setViewMode(mode) {
-    const m = mode === 'side' || mode === 'front' ? mode : 'auto';
+    const m = this.exercise === 'push' ? 'side' : (mode === 'side' || mode === 'front' ? mode : 'auto');
     this.viewMode = m;
     this._viewSwitchFrames = 0;
     if (m !== 'auto') {
@@ -98,6 +117,10 @@ export class RepEngine {
     if (ex !== this.exercise) {
       this.exercise = ex;
       this.cfg = { ...DEFAULT_CFG[ex], ...(this.overrides || {}) };
+      if (ex === 'push') {
+        this.viewMode = 'side';
+        this.resolvedView = 'side';
+      }
       this.reset(false);
     }
   }
@@ -142,6 +165,9 @@ export class RepEngine {
     this.uprightMs = 0;
     this.dropSinceMs = 0;
     this.dropSinceTs = 0;
+    this.legSide = 1;
+    this.legIssueMs = 0;
+    this.kneeAngle = null;
     this._viewSwitchFrames = 0;
     this._repEvents = 0;
     return emit ? this.summary() : undefined;
@@ -201,12 +227,12 @@ export class RepEngine {
   }
 
   _pushBodyTilt(lm, w) {
-    const lOk = vis(lm[11], 0.35) && vis(lm[23], 0.35);
-    const rOk = vis(lm[12], 0.35) && vis(lm[24], 0.35);
+    const lOk = vis(lm[11], 0.35) && vis(lm[23], 0.35) && finiteW(w[11]) && finiteW(w[23]);
+    const rOk = vis(lm[12], 0.35) && vis(lm[24], 0.35) && finiteW(w[12]) && finiteW(w[24]);
     let s = null, h = null;
     if (lOk && rOk) {
-      s = { x: (w[11].x + w[12].x) / 2, y: (w[11].y + w[12].y) / 2, z: (w[11].z || 0) + (w[12].z || 0) };
-      h = { x: (w[23].x + w[24].x) / 2, y: (w[23].y + w[24].y) / 2, z: ((w[23].z || 0) + (w[24].z || 0)) };
+      s = { x: (w[11].x + w[12].x) / 2, y: (w[11].y + w[12].y) / 2, z: ((w[11].z || 0) + (w[12].z || 0)) / 2 };
+      h = { x: (w[23].x + w[24].x) / 2, y: (w[23].y + w[24].y) / 2, z: ((w[23].z || 0) + (w[24].z || 0)) / 2 };
     } else if (lOk) { s = w[11]; h = w[23]; }
     else if (rOk) { s = w[12]; h = w[24]; }
     if (!s || !h) return NaN;
@@ -289,7 +315,10 @@ export class RepEngine {
       if (this.uprightMs > cfg.uprightDisarmMs) {
         this.ready = false; this.readyFrames = 0;
       }
-      this.phase = this.phase === 'down' ? 'down' : 'up';
+      this.phase = 'up';
+      this.formOkAtBottom = false;
+      this.bottomBelowMs = 0;
+      this.legIssueMs += dtMs;
       out.formIssue = 'body_vertical'; out.formOk = false;
       this.hintKey = 'lie_plank';
       this.depthPct = 0;
@@ -298,32 +327,92 @@ export class RepEngine {
     }
     this.uprightMs = 0;
 
-    // Hip line check only in side view and only when hip + support point visible; never kicks out of ready mid-set
-    let hipIssue = null;
-    if (view === 'side') {
-      const idxH = this.side === 1 ? 23 : 24;
-      const idxS = this.side === 1 ? 11 : 12;
-      const idxK = this.side === 1 ? 25 : 26;
-      const idxA = this.side === 1 ? 27 : 28;
-      const useKnee = !vis(lm[idxA], 0.38) && vis(lm[idxK], 0.38);
-      const supIdx = useKnee ? idxK : idxA;
-      if (vis(lm[idxS], 0.35) && vis(lm[idxH], 0.35) && vis(lm[supIdx], 0.38)) {
-        const interior = angle3(w[idxS], w[idxH], w[supIdx]);
-        if (Number.isFinite(interior) && interior < cfg.minHipInteriorDeg) {
-          const hipSagDown = w[idxH].y > (w[idxS].y + w[supIdx].y) / 2 + 0.025;
-          hipIssue = hipSagDown ? 'hip_sag' : 'hip_pike';
+    // Full-body side view check: legs must be in frame, knees straight and hips extended (no kneeling cheats).
+    const legScore = (h, k, a) =>
+      (vis(lm[h], 0.3) ? 0.5 : 0) + (vis(lm[k], cfg.minKneeVis) ? 1 : 0) + (vis(lm[a], cfg.minAnkleVis) ? 1 : 0) + (Number(lm[k]?.visibility) || 0) * 0.2;
+    const legScoreL = legScore(23, 25, 27);
+    const legScoreR = legScore(24, 26, 28);
+    if (this.legSide === 1 && legScoreR > legScoreL + 0.25) this.legSide = 0;
+    else if (this.legSide === 0 && legScoreL > legScoreR + 0.25) this.legSide = 1;
+    const legSide = this.legSide;
+    const idxH = legSide === 1 ? 23 : 24;
+    const idxK = legSide === 1 ? 25 : 26;
+    const idxA = legSide === 1 ? 27 : 28;
+    const idxSh = legSide === 1 ? 11 : 12;
+    const shIdx = vis(lm[idxSh], 0.35) ? idxSh : (legSide === 1 ? 12 : 11);
+
+    const legEval = (sIdx, hIdx, kIdx, aIdx, smoothKey, minKneeDeg, minHipDeg) => {
+      const legOk = vis(lm[hIdx], 0.35) && vis(lm[kIdx], cfg.minKneeVis) && vis(lm[aIdx], cfg.minAnkleVis)
+        && finiteW(w[hIdx]) && finiteW(w[kIdx]) && finiteW(w[aIdx]);
+      if (!legOk) return { legOk: false, kneeOk: false, hipIssue: null, kneeVal: NaN };
+      const rawK = angle3(w[hIdx], w[kIdx], w[aIdx]);
+      const kneeVal = this._smooth(smoothKey, rawK, 0.5);
+      let kneeOk = Number.isFinite(kneeVal) && kneeVal >= minKneeDeg;
+      const knee2d = angle3(lm[hIdx], lm[kIdx], lm[aIdx]);
+      if (!Number.isFinite(knee2d) || knee2d < cfg.minKnee2dDeg) kneeOk = false;
+      if (vis(lm[sIdx], 0.35) && finiteW(w[sIdx])) {
+        const torsoLen = dist3(w[sIdx], w[hIdx]);
+        if (Number.isFinite(torsoLen) && torsoLen > 1e-4) {
+          if (dist3(w[hIdx], w[kIdx]) < torsoLen * cfg.minThighTorsoRatio
+            || dist3(w[hIdx], w[aIdx]) < torsoLen * cfg.minHipAnkleTorsoRatio) kneeOk = false;
         }
       }
-    }
-    if (hipIssue) {
-      this.formOkAtBottom = false;
-      out.formIssue = hipIssue;
-      out.formOk = false;
-      if (!this.ready) {
-        this.hintKey = hipIssue;
-        this.depthPct = 0; out.depthPct = 0;
-        return syncOut();
+      let legHipIssue = null;
+      if (vis(lm[sIdx], 0.35)) {
+        const interior = finiteW(w[sIdx]) ? angle3(w[sIdx], w[hIdx], w[aIdx]) : NaN;
+        if (!Number.isFinite(interior) || interior < minHipDeg) {
+          const sWy = finiteW(w[sIdx]) ? w[sIdx].y : w[hIdx].y;
+          legHipIssue = w[hIdx].y > (sWy + w[aIdx].y) / 2 + 0.025 ? 'hip_sag' : 'hip_pike';
+        } else {
+          const hip2d = angle3(lm[sIdx], lm[hIdx], lm[aIdx]);
+          if (!Number.isFinite(hip2d) || hip2d < cfg.minHip2dDeg) {
+            legHipIssue = lm[hIdx].y > (lm[sIdx].y + lm[aIdx].y) / 2 ? 'hip_sag' : 'hip_pike';
+          }
+        }
       }
+      return { legOk, kneeOk, hipIssue: legHipIssue, kneeVal };
+    };
+
+    const primary = legEval(shIdx, idxH, idxK, idxA, 'pushKnee', cfg.minKneeInteriorDeg, cfg.minHipInteriorDeg);
+    const altSide = legSide === 1 ? 0 : 1;
+    const altH = altSide === 1 ? 23 : 24;
+    const altK = altSide === 1 ? 25 : 26;
+    const altA = altSide === 1 ? 27 : 28;
+    const altS = vis(lm[altSide === 1 ? 11 : 12], 0.35) ? (altSide === 1 ? 11 : 12) : (altSide === 1 ? 12 : 11);
+    const alt = legEval(altS, altH, altK, altA, 'pushKneeAlt', cfg.minOtherKneeInteriorDeg, cfg.minOtherHipInteriorDeg);
+
+    const legVisOk = primary.legOk;
+    this.kneeAngle = Number.isFinite(primary.kneeVal) ? primary.kneeVal : null;
+    const kneeStraight = legVisOk && primary.kneeOk;
+    const altKneeBad = alt.legOk && !alt.kneeOk;
+    const hipIssue = primary.hipIssue || (alt.legOk ? alt.hipIssue : null);
+    const bodyTiltBad = !Number.isFinite(bodyTilt);
+
+    const shSep = Math.hypot(lm[11].x - lm[12].x, lm[11].y - lm[12].y);
+    const midSx = (lm[11].x + lm[12].x) / 2, midSy = (lm[11].y + lm[12].y) / 2;
+    const midHx = (lm[23].x + lm[24].x) / 2, midHy = (lm[23].y + lm[24].y) / 2;
+    const shSepTorso = shSep / (Math.hypot(midSx - midHx, midSy - midHy) || 1e-4);
+    const sideViewOk = view === 'side' && Number.isFinite(shSepTorso) && shSepTorso <= cfg.maxShSepTorso;
+
+    const blockIssue = !sideViewOk ? 'not_side'
+      : !legVisOk ? 'legs_hidden'
+        : (!kneeStraight || altKneeBad) ? 'knees_bent'
+          : (hipIssue || (bodyTiltBad ? 'body_tilt' : null));
+    const blockHint = blockIssue === 'not_side' ? 'turn_side_push'
+      : blockIssue === 'legs_hidden' ? 'push_show_legs'
+        : blockIssue === 'knees_bent' ? 'knees_bent'
+          : blockIssue === 'body_tilt' ? 'lie_plank'
+            : blockIssue;
+
+    if (blockIssue) {
+      this.legIssueMs += dtMs;
+      if (this.legIssueMs >= 110) this.formOkAtBottom = false;
+      if (this.legIssueMs >= cfg.legDisarmMs) {
+        this.ready = false;
+        this.readyFrames = 0;
+      }
+    } else {
+      this.legIssueMs = 0;
     }
 
     const downEnter = Math.max(cfg.downMinAngle, Math.min(cfg.downMaxAngle, this.topRef - cfg.downDropFromTop));
@@ -333,6 +422,13 @@ export class RepEngine {
     if (!this.ready) {
       this.phase = 'up';
       this.depthPct = 0; out.depthPct = 0;
+      if (blockIssue) {
+        this.readyFrames = 0;
+        this.formOkAtBottom = false;
+        this.hintKey = blockHint;
+        out.formIssue = blockIssue; out.formOk = false;
+        return syncOut();
+      }
       this.formOkAtBottom = true;
       if (a >= cfg.upAngle) {
         this.topRef = Math.max(cfg.topRefMin, this.topRef * 0.5 + a * 0.5, a * 0.98);
@@ -348,14 +444,20 @@ export class RepEngine {
       } else {
         this.readyFrames = 0;
       }
-      this.hintKey = hipIssue || (a < cfg.upAngle ? 'extend_top' : 'hold_still');
-      out.formOk = !hipIssue;
+      this.hintKey = a < cfg.upAngle ? 'extend_top' : 'hold_still';
+      out.formOk = true;
       return syncOut();
     }
 
     this.hintKey = 'hold_still';
     if (this.phase === 'up') {
-      this.formOkAtBottom = !hipIssue;
+      this.formOkAtBottom = !blockIssue;
+      if (blockIssue) {
+        this.hintKey = blockHint;
+        out.formIssue = blockIssue; out.formOk = false;
+        out.phase = 'up';
+        return syncOut();
+      }
       if (a > this.topRef) this.topRef = this.topRef * 0.65 + a * 0.35;
       else this.topRef = Math.max(cfg.topRefMin, this.topRef * 0.996 + a * 0.004);
       const newDownEnter = Math.max(cfg.downMinAngle, Math.min(cfg.downMaxAngle, this.topRef - cfg.downDropFromTop));
@@ -367,8 +469,7 @@ export class RepEngine {
         this.bottomBelowMs = dtMs;
         this.hintKey = 'push_up_now';
       } else {
-        const isFront = view !== 'side';
-        this.hintKey = a < newDownEnter + 26 ? 'lower_more' : (isFront ? 'push_front_hint' : 'down');
+        this.hintKey = a < newDownEnter + 26 ? 'lower_more' : 'down';
         if (a < newDownEnter + 14) this.hintKey = 'push_halfway';
       }
       out.phase = this.phase;
@@ -377,31 +478,31 @@ export class RepEngine {
     }
 
     // phase === 'down'
+    const legFormOk = !blockIssue;
     this.minSeenAngle = Math.min(this.minSeenAngle, a);
     this.bottomBelowMs = (this.bottomBelowMs || 0) + (a <= downEnter + 4 ? dtMs : 0);
-    if (hipIssue || bodyTilt > cfg.maxBodyTiltDeg) this.formOkAtBottom = false;
+    if (!legFormOk || !bodyTiltOkForCount(bodyTilt, cfg)) this.formOkAtBottom = false;
     this.depthPct = Math.round(Math.max(0, Math.min(100, ((this.topRef - a) / span) * 100)));
     out.depthPct = this.depthPct;
     if (a >= upExit) {
       const durOk = (nowMs - this.downStartTs) >= cfg.minDownPhaseMs && (this.bottomBelowMs || 0) >= 70;
-      const formOk = this.formOkAtBottom && !hipIssue && bodyTilt <= cfg.maxBodyTiltDeg;
+      const formOk = this.formOkAtBottom && legFormOk && bodyTiltOkForCount(bodyTilt, cfg);
       const valid = durOk && this.minSeenAngle <= downEnter && formOk;
       if (valid) {
         this._emit({}, nowMs, out, cfg);
         this.hintKey = out.repEvent ? 'counted' : 'too_fast';
       } else {
-        this.hintKey = !durOk ? 'too_fast' : (!formOk && hipIssue ? hipIssue : 'lower_more');
+        this.hintKey = blockHint && !out.repEvent ? blockHint : (!durOk ? 'too_fast' : (!formOk && hipIssue ? hipIssue : 'lower_more'));
       }
       this.phase = 'up';
       this.bottomBelowMs = 0;
       this.formOkAtBottom = true;
       this.minSeenAngle = a;
     } else {
-      this.hintKey = a <= downEnter ? 'push_up_now' : (hipIssue || 'push_halfway');
-      if (hipIssue) { this.hintKey = hipIssue; }
+      this.hintKey = blockIssue ? blockHint : (a <= downEnter ? 'push_up_now' : 'push_halfway');
     }
-    out.formIssue = this.phase === 'down' ? hipIssue : null;
-    out.formOk = this.phase === 'down' ? !out.formIssue : true;
+    out.formIssue = blockIssue || null;
+    out.formOk = !out.formIssue;
     if (out.repEvent) { out.formIssue = null; out.formOk = true; }
     return syncOut();
   }
@@ -676,5 +777,5 @@ export class RepEngine {
 }
 
 function bodyTiltOkForCount(tilt, cfg) {
-  return !Number.isFinite(tilt) || tilt <= cfg.maxBodyTiltDeg;
+  return Number.isFinite(tilt) && tilt <= cfg.maxBodyTiltDeg;
 }

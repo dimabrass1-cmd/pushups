@@ -32,6 +32,7 @@ export interface StoreShape {
   claimChest: () => Promise<any | null>;
   duelTickets: number;
   startDuelSession: (args: { sessionId: string; ex: string; isBot?: boolean; botElo?: number }) => Promise<any>;
+  startDailyBotSession: (args: { sessionId: string; ex: string; botElo: number }) => Promise<any>;
   reportBotDuel: (args: { sessionId: string; ex: string; myScore: number; botScore: number; durationSec: number; surrender?: boolean }) => Promise<any | null>;
   refundDuelTicket: (sessionId: string) => Promise<any | null>;
   getDuelTickets: () => Promise<number | null>;
@@ -408,6 +409,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [updateDuelTickets]);
 
+  const startDailyBotSession = useCallback(async (args: { sessionId: string; ex: string; botElo: number }) => {
+    try {
+      const r: any = await apiCall('start_daily_bot', {
+        sessionId: args.sessionId,
+        ex: args.ex,
+        botElo: Math.round(Number(args.botElo) || 1000),
+      });
+      if (typeof r?.duelTickets === 'number') updateDuelTickets(r.duelTickets);
+      return r || { ok: false, error: 'network' };
+    } catch {
+      return { ok: false, error: 'network' };
+    }
+  }, [updateDuelTickets]);
+
   const reportBotDuel = useCallback(async (args: { sessionId: string; ex: string; myScore: number; botScore: number; durationSec: number; surrender?: boolean }) => {
     try {
       const r: any = await apiCall('finish_bot_duel', {
@@ -552,7 +567,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     claimQuest, buyFreeze, useRecovery, calibrate, saveSettings,
     claimChest, recordWorkout, reportDuel, createChallenge, getChallenge, getLeague, duelHistory,
     duelTickets: profile ? (profile.duelTickets ?? 3) : 3,
-    startDuelSession, reportBotDuel, refundDuelTicket, getDuelTickets,
+    startDuelSession, startDailyBotSession, reportBotDuel, refundDuelTicket, getDuelTickets,
     refresh, toasts, pushToast, dismissToast, celebration, setCelebration,
     mascotLine, mascotMood, mascotSay, track,
   }), [
@@ -560,7 +575,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     weekActiveDays, weekChestReady, weekChestClaimed, weekStart, recentWorkouts, challenges, incomingChallenge,
     claimQuest, buyFreeze, useRecovery, calibrate, saveSettings, claimChest,
     recordWorkout, reportDuel, createChallenge, getChallenge, getLeague, duelHistory,
-    startDuelSession, reportBotDuel, refundDuelTicket, getDuelTickets, refresh,
+    startDuelSession, startDailyBotSession, reportBotDuel, refundDuelTicket, getDuelTickets, refresh,
     toasts, pushToast, dismissToast, celebration, mascotLine, mascotMood, mascotSay, track,
   ]);
 

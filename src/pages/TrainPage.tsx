@@ -55,6 +55,7 @@ interface DuelResultState {
   isBot?: boolean;
   ticketsLeft?: number;
   ticketsDelta?: number;
+  dailyFree?: boolean;
 }
 
 interface FlyingEmoji {
@@ -79,6 +80,7 @@ const EXERCISES: ExerciseKey[] = ['push', 'squat', 'situp'];
 const MODES: Mode[] = ['free', 'daily', 'duel', 'ranked', 'challenge'];
 const EMOS = ['🔥', '💪', '😂', '😈', '👏'];
 const MILESTONES = [5, 10, 25, 50];
+const RANKED_BOT_FALLBACK_SEC = 25;
 
 const INITIAL_HUD: HudState = {
   reps: 0, bestSet: 0, curSet: 0, qualityPct: 100, depthPct: 0,
@@ -302,11 +304,14 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   trRef.current = tr;
   const {
     profile, quests, challenges, getChallenge, recordWorkout, reportDuel, createChallenge, claimQuest, calibrate, mascotSay, track, pushToast,
-    duelTickets, startDuelSession, reportBotDuel, refundDuelTicket,
+    duelTickets, startDuelSession, startDailyBotSession, reportBotDuel, refundDuelTicket,
   } = useStore();
   const challengesLiveRef = useRef(challenges);
   challengesLiveRef.current = challenges;
 
+  const isDailyDuel = search.daily === '1';
+  const dailyDuelRef = useRef(isDailyDuel);
+  dailyDuelRef.current = isDailyDuel;
   const roomFromUrl = useMemo(() => normalizeRoom(search.room), [search.room]);
   const [mode, setMode] = useState<Mode>(() => {
     if (isMode(search.mode)) return search.mode;
@@ -376,6 +381,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const [statusText, setStatusText] = useState(() => tr('train.modeFree'));
   const [oppConnected, setOppConnected] = useState(false);
   const [oppName, setOppName] = useState('');
+  const [oppAvatar, setOppAvatar] = useState<string | null>(null);
   const [oppElo, setOppElo] = useState<number | null>(null);
   const [oppReps, setOppReps] = useState(0);
   const [oppReady, setOppReady] = useState(false);
@@ -407,19 +413,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const tsRef = useRef(0);
   const inFlightRef = useRef(false);
   const latestLmRef = useRef<Array<{ x: number; y: number; visibility?: number }> | null>(null);
-  const [pushView, setPushView] = useState<'auto' | 'side' | 'front'>(() => {
-    try {
-      const v = localStorage.getItem('pb_push_view');
-      return v === 'side' || v === 'front' ? v : 'auto';
-    } catch { return 'auto'; }
-  });
-  const pushViewRef = useRef(pushView);
-  pushViewRef.current = pushView;
+  const pushView = 'side' as const;
   const [videoAspect, setVideoAspect] = useState(3 / 4);
   const engineRef = useRef<InstanceType<typeof RepEngine> | null>(null);
   if (!engineRef.current) {
     engineRef.current = new RepEngine(ex);
-    try { (engineRef.current as any).setViewMode?.(pushViewRef.current); } catch {}
+    try { (engineRef.current as any).setViewMode?.('side'); } catch {}
   }
 
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -480,6 +479,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const ticketSessionIdRef = useRef<string | null>(null);
   const ticketSessionPromiseRef = useRef<Promise<any> | null>(null);
   const startBotMatchRef = useRef<() => Promise<void>>(async () => {});
+  const dailyFreeBotRef = useRef(false);
+  const preRoundStatsRef = useRef<{ xp: number; coins: number; streak: number } | null>(null);
 
   const itRef = useRef<(fromRemote?: boolean) => void>(() => {});
   const setupConnRef = useRef<(conn: DataConnection, roomKeyHint?: string) => void>(() => {});
@@ -563,6 +564,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   }, []);
 
   const resetLocalCounter = useCallback((alsoEngine = true) => {
+    if ((modeRef.current === 'duel' || modeRef.current === 'ranked') && (roundPhaseRef.current === 'active' || roundPhaseRef.current === 'countdown')) return;
     const eng = engineRef.current;
     if (eng && alsoEngine) eng.reset(false);
     prevEngineRepsRef.current = 0;
@@ -923,6 +925,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       destroyConnAndPeer();
       setOppConnected(false);
       setOppName('');
+      setOppAvatar(null);
       botMatchRef.current = false;
       setIsBotMatch(false);
       botScheduleRef.current = [];
@@ -993,6 +996,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setOppReps(0);
     oppRepsRef.current = 0;
     oppFinishedRef.current = false;
+    setOppAvatar(null);
     setOppReady(false);
     setMyReady(false);
     setDuelResult(null);
@@ -1019,6 +1023,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         r: myEloRef.current,
         pid: profileRef.current?.id || null,
         room: rk,
+        av: profileRef.current?.avatarUrl || null,
       });
       sendPeer({ t: 'n', n: myRepsRef.current });
 
@@ -1079,6 +1084,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setOppConnected(false);
     setOppReps(0);
     setOppName('');
+    setOppAvatar(null);
     setConnState('creating');
     setStatusText(isHost
       ? trRef.current('auto.train.creatingRoom', { code }, 'Создаём комнату {code}…')
@@ -1264,6 +1270,11 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       ticketSessionIdRef.current = sid;
       ticketSessionPromiseRef.current = startDuelSession({ sessionId: sid, ex: exRef.current, isBot: false });
     }
+    preRoundStatsRef.current = {
+      xp: Number(profileRef.current?.xp ?? 0),
+      coins: Number(profileRef.current?.coins ?? 0),
+      streak: Number(profileRef.current?.streakCurrent ?? 0),
+    };
     unlockAudio();
     clearRoundTimers();
     clearEloPoll();
@@ -1353,6 +1364,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       outcome, title, subtitle: opts?.reason === 'disconnect' ? subtitle : tr('auto.train.techPctSuffix', { sub: subtitle, q: quality }, '{sub} · техника {q}%'),
       myScore, oppScore, confirmed: false, eloPending: true, eloFailed: false,
       isBot: wasBot,
+      dailyFree: wasBot && dailyFreeBotRef.current,
     });
     if (outcome === 'win') { mascotSay('win'); haptic('success'); } else if (outcome === 'lose') { mascotSay('lose'); }
 
@@ -1476,6 +1488,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     switch (e.t) {
       case 'hi': {
         setOppName(String(e.name || '').slice(0, 24));
+        setOppAvatar(typeof e.av === 'string' && e.av.startsWith('https://') ? e.av.slice(0, 300) : null);
         if (Number.isFinite(e.r)) setOppElo(Math.max(0, Math.min(4000, e.r | 0)));
         oppPidRef.current = typeof e.pid === 'string' && e.pid ? e.pid : null;
         if (typeof e.room === 'string' && e.room.trim()) roomKeyRef.current = sanitizeRoomKey(e.room);
@@ -1487,7 +1500,9 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         break;
       }
       case 'n': {
+        if (roundFinalizedRef.current || roundPhaseRef.current === 'finished') break;
         const n = Math.max(0, Number(e.n) | 0);
+        if (n <= oppRepsRef.current) break;
         oppRepsRef.current = n;
         setOppReps(n);
         break;
@@ -1513,7 +1528,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         break;
       }
       case 'final': {
-        const n = Math.max(0, Number(e.n) | 0);
+        const n = Math.max(oppRepsRef.current, Math.max(0, Number(e.n) | 0));
         oppRepsRef.current = n;
         oppFinishedRef.current = true;
         setOppReps(n);
@@ -1524,7 +1539,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       }
       case 'surrender': {
         if (Number.isFinite(e.n)) {
-          const n = Math.max(0, Number(e.n) | 0);
+          const n = Math.max(oppRepsRef.current, Math.max(0, Number(e.n) | 0));
           oppRepsRef.current = n;
           setOppReps(n);
         }
@@ -1583,7 +1598,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const startBotMatch = useCallback(async () => {
     if (botMatchRef.current || botStartInflightRef.current || unmountedRef.current) return;
     if (modeRef.current !== 'ranked') return;
-    if ((profileRef.current?.duelTickets ?? 0) <= 0) {
+    if ((profileRef.current?.duelTickets ?? 0) <= 0 && !dailyDuelRef.current) {
       cancelSearch();
       setShopOpen(true);
       pushToast(trRef.current('tickets.noTicketsToast'), 'info');
@@ -1606,9 +1621,18 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       botRepIdxRef.current = 0;
       const sessionId = genUuid();
 
-      const r: any = await startDuelSession({ sessionId, ex: exRef.current, isBot: true, botElo });
+      const useDailyBot = dailyDuelRef.current;
+      dailyFreeBotRef.current = false;
+      const r: any = useDailyBot
+        ? await startDailyBotSession({ sessionId, ex: exRef.current, botElo })
+        : await startDuelSession({ sessionId, ex: exRef.current, isBot: true, botElo });
       if (unmountedRef.current) return;
       if (!r || !r.ok) {
+        if (r?.error === 'daily_bot_limit') {
+          pushToast(trRef.current('train.botLimitToast'), 'warn');
+          setRoundPhaseBoth('idle');
+          return;
+        }
         if (r?.error === 'no_duel_tickets') {
           setShopOpen(true);
           pushToast(trRef.current('tickets.noTicketsToast'), 'info');
@@ -1618,6 +1642,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         setRoundPhaseBoth('idle');
         return;
       }
+      if (useDailyBot) dailyFreeBotRef.current = true;
 
       ticketSessionIdRef.current = r.sessionId || sessionId;
       ticketSessionPromiseRef.current = null;
@@ -1632,12 +1657,13 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       setOppElo(botElo);
       const botName = trRef.current('tickets.botName', undefined, 'Бот Огурчик');
       setOppName(botName);
+      setOppAvatar(null);
       roleRef.current = null;
       isHostRoundRef.current = true;
       setIsHostInRound(true);
       setOppConnected(true);
       setConnState('connected');
-      setStatusText(trRef.current('tickets.botStatus', { name: botName }, 'Соперник не найден за 90 с — сразись с {name}!'));
+      setStatusText(trRef.current('tickets.botStatus', { name: botName }, 'Живой соперник не нашёлся — сразись с {name}!'));
       resetLocalCounter();
       setRoundPhaseBoth('idle');
       setDuelResult(null);
@@ -1650,13 +1676,18 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     } finally {
       botStartInflightRef.current = false;
     }
-  }, [cancelSearch, clearSearchClock, destroyConnAndPeer, pushToast, resetLocalCounter, setRoundPhaseBoth, startCamera, startDuelSession]);
+  }, [cancelSearch, clearSearchClock, destroyConnAndPeer, pushToast, resetLocalCounter, setRoundPhaseBoth, startCamera, startDuelSession, startDailyBotSession]);
   startBotMatchRef.current = startBotMatch;
 
   // Ranked matchmaking: probe buckets -> queue host -> expand ELO spread
   const startSearch = useCallback(async () => {
+    dailyFreeBotRef.current = false;
     if (searchingRef.current || unmountedRef.current) return;
     if ((profileRef.current?.duelTickets ?? 0) <= 0) {
+      if (dailyDuelRef.current) {
+        void startBotMatchRef.current();
+        return;
+      }
       setShopOpen(true);
       pushToast(trRef.current('tickets.noTicketsToast'), 'info');
       return;
@@ -1673,6 +1704,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setDuelResult(null);
     setOppConnected(false);
     setOppName('');
+    setOppAvatar(null);
     setOppElo(null);
     setOppReps(0);
     oppRepsRef.current = 0;
@@ -1701,7 +1733,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     const startedMs = Date.now();
     searchClockRef.current = setInterval(() => {
       setSearchElapsed(Math.floor((Date.now() - startedMs) / 1000));
-      if (!botTriggered && Date.now() - startedMs >= 90000) {
+      if (!botTriggered && Date.now() - startedMs >= RANKED_BOT_FALLBACK_SEC * 1000) {
         if (searchCancelRef.current || botMatchRef.current || found || connRef.current?.open || modeRef.current !== 'ranked') return;
         botTriggered = true;
         void startBotMatchRef.current();
@@ -1857,9 +1889,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     botRepIdxRef.current = 0;
     ticketSessionIdRef.current = null;
     ticketSessionPromiseRef.current = null;
-    resetLocalCounter();
     setRoundPhaseBoth('idle');
-    sendPeer({ t: 'n', n: 0 });
+    resetLocalCounter();
   };
 
   const restartRoomConnection = () => {
@@ -2031,12 +2062,6 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const modalGoalProgress = mainQuest
     ? Math.min(mainQuest.target, summary && summary.offline ? mainQuest.progress + summary.reps : mainQuest.progress)
     : 0;
-  const setPushViewChoice = (v: 'auto' | 'side' | 'front') => {
-    setPushView(v);
-    pushViewRef.current = v;
-    try { localStorage.setItem('pb_push_view', v); } catch {}
-    try { (engineRef.current as any)?.setViewMode?.(v); } catch {}
-  };
   const handleStopCameraClick = () => {
     userStoppedCamRef.current = true;
     stopCamera();
@@ -2063,6 +2088,27 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       ? { background: 'rgba(154, 52, 18, .88)', borderColor: 'rgba(251, 146, 60, .85)', color: '#fff7ed' }
       : { background: 'rgba(3, 105, 161, .86)', borderColor: 'rgba(56, 189, 248, .7)', color: '#f0f9ff' };
 
+  const hexClip = 'polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%)';
+  const renderShield = (fill: string) => (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
+      <path d="M12 2.5l7.5 3.2v5.8c0 4.8-3.2 8.2-7.5 9.8-4.3-1.6-7.5-5-7.5-9.8V5.7L12 2.5z" fill={fill} />
+    </svg>
+  );
+  const renderHexAvatar = (src: string | null | undefined, ring: string, fallback: string) => (
+    <div style={{ width: 68, height: 76, background: ring, clipPath: hexClip, padding: 3, boxSizing: 'border-box', flexShrink: 0 }}>
+      <div style={{ width: '100%', height: '100%', background: '#1f2433', clipPath: hexClip, overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        {src ? (
+          <img src={src} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+        ) : (
+          <span style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 800, fontSize: 26, color: '#f8fafc' }}>{fallback}</span>
+        )}
+      </div>
+    </div>
+  );
+  const clockText = roundPhase === 'countdown'
+    ? '1:00'
+    : `${Math.floor(timeLeft / 60)}:${String(timeLeft % 60).padStart(2, '0')}`;
+
   const connDotColor = connState === 'connected' ? '#22c55e' : connState === 'waiting' || connState === 'connecting' || connState === 'creating' ? '#fbbf24' : connState === 'idle' ? '#64748b' : '#94a3b8';
   const targetReps = challenge?.creatorReps ?? 0;
   const inviteLink = `https://t.me/pushupbattleapp_bot/pushupbattle?startapp=room_${roomCode}&mode=fullscreen`;
@@ -2080,6 +2126,12 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     }
     return { mood: 'happy' as const, line: tr('train.mGood', { n: summary.reps }) };
   }, [summary, mode, targetReps, goalDone, goalTarget, mainQuest?.completed, tr]);
+
+  const streakNow = Number(profile?.streakCurrent ?? 0);
+  const streakBefore = preRoundStatsRef.current?.streak ?? streakNow;
+  const streakGrew = streakNow > streakBefore;
+  const xpDelta = preRoundStatsRef.current ? Math.max(0, Number(profile?.xp ?? 0) - preRoundStatsRef.current.xp) : 0;
+  const coinsDelta = preRoundStatsRef.current ? Math.max(0, Number(profile?.coins ?? 0) - preRoundStatsRef.current.coins) : 0;
 
   return (
     <div className="page" style={{ paddingTop: 'max(12px, calc(var(--tg-top-inset, 0px) + 6px))', paddingBottom: 28, position: 'relative' }}>
@@ -2233,26 +2285,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
       {ex === 'push' && viewHelpOpen && (
         <div className="card mb8" style={{ padding: '10px 12px' }}>
-          <div className="seg" style={{ padding: 3 }}>
-            {([['auto', tr('train.viewAuto')], ['side', tr('train.viewSide')], ['front', tr('train.viewFront')]] as const).map(([v, label]) => (
-              <button
-                key={v}
-                type="button"
-                style={{ fontSize: 12, padding: '6px 8px' }}
-                className={pushView === v ? 'active' : ''}
-                onClick={() => setPushViewChoice(v)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="small muted mt8" style={{ fontSize: 11.5 }}>
-            {pushView === 'front'
-              ? tr('train.viewHintFront')
-              : pushView === 'side'
-                ? tr('train.viewHintSide')
-                : tr('train.viewHintAuto')}
-          </div>
+          <div className="small muted" style={{ fontSize: 12 }}>{tr('train.viewHintSide')}</div>
+          <div className="small mt8" style={{ fontSize: 11.5, color: '#7dd3fc', fontWeight: 600 }}>{tr('hints.push_show_legs')}</div>
         </div>
       )}
 
@@ -2262,8 +2296,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         </div>
       )}
 
-      {/* Room / matchmaking status & rope scoreboard */}
-      {duelLike && (
+      {/* Room / matchmaking lobby controls (hidden during an active round) */}
+      {duelLike && !roundBusy && (
         <div className="card mb12" style={{ padding: 12 }}>
           <div className="row between">
             <div className="row" style={{ gap: 8 }}>
@@ -2314,20 +2348,29 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
               <div className="row between small bold">
                 <span>{myName} ({myElo}) · <b style={{ fontSize: 20, color: '#4ade80' }}>{hud.reps}</b></span>
                 <span className="chip chip-gold" style={{ fontSize: 14, padding: '4px 10px' }}>
-                  {roundPhase === 'countdown' ? tr('auto.train.startInSec', { n: countdownNum || 5 }, 'Старт через {n}') : `${timeLeft} ${tr('common.sec')}`}
+                  {timeLeft} {tr('common.sec')}
                 </span>
                 <span>
-                  <b style={{ fontSize: 20, color: '#38bdf8' }}>{oppReps}</b> · {oppDisplayName}{oppElo ? ` (${oppElo})` : ''}
+                  <b style={{ fontSize: 20, color: '#f87171' }}>{oppReps}</b> · {oppDisplayName}{oppElo ? ` (${oppElo})` : ''}
                   {isBotMatch && <span className="chip chip-blue" style={{ marginLeft: 5, fontSize: 10, padding: '1px 6px' }}>{tr('tickets.botBadge')}</span>}
                 </span>
               </div>
               <div className="row mt8" style={{ height: 12, background: '#0f172a', borderRadius: 99, overflow: 'hidden', gap: 0 }}>
                 <div style={{ width: `${ropePct}%`, height: '100%', background: 'linear-gradient(90deg,#16a34a,#4ade80)', transition: 'width .25s ease' }} />
-                <div style={{ flex: 1, height: '100%', background: 'linear-gradient(90deg,#38bdf8,#0284c7)' }} />
+                <div style={{ flex: 1, height: '100%', background: 'linear-gradient(90deg,#dc2626,#ef4444)' }} />
               </div>
             </div>
           )}
 
+        </div>
+      )}
+
+      {duelLike && roundBusy && connState !== 'connected' && !isBotMatch && (
+        <div className="card mb8 row between" style={{ padding: '8px 12px', borderColor: 'rgba(251,191,36,.45)', gap: 8 }}>
+          <span className="small bold" style={{ color: '#fcd34d', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{statusText}</span>
+          {mode === 'duel' && (
+            <button className="btn btn-dark btn-sm" onClick={restartRoomConnection}>{tr('train.reconnect')}</button>
+          )}
         </div>
       )}
 
@@ -2339,7 +2382,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           position: 'relative', width: '100%',
           aspectRatio: cameraIdleOff ? 'auto' : String(videoAspect || 3 / 4),
           height: cameraIdleOff ? 172 : undefined,
-          maxHeight: cameraIdleOff ? 180 : '62dvh',
+          maxHeight: cameraIdleOff ? 180 : duelLike ? '70dvh' : '62dvh',
           minHeight: cameraIdleOff ? 0 : 250,
           background: '#070b14', borderRadius: 24, overflow: 'hidden',
           border: '1px solid rgba(255,255,255,.09)',
@@ -2359,8 +2402,8 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
         </div>
 
-        {/* Score HUD top-left */}
-        {!cameraIdleOff && (
+        {/* Score HUD top-left (solo only — duel uses the scoreboard card) */}
+        {!cameraIdleOff && !duelLike && (
           <div style={{ position: 'absolute', top: 10, left: 10, zIndex: 3, pointerEvents: 'none', background: 'rgba(8,13,24,.66)', borderRadius: 18, padding: '8px 14px 10px', backdropFilter: 'blur(6px)' }}>
             <div style={{ fontSize: 10, fontWeight: 900, letterSpacing: '.08em', color: '#93c5fd' }}>{tr('train.repsWord')}</div>
             <div style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 56, lineHeight: 1.02, color: hud.formIssue && hud.reps > 0 ? '#fde68a' : '#ffffff' }}>{hud.reps}</div>
@@ -2369,15 +2412,9 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         )}
 
         {/* Mascot top-right corner, small so torso/elbows stay visible */}
-        {cameraOn && (
+        {cameraOn && !duelLike && (
           <div style={{ position: 'absolute', top: 8, right: 10, zIndex: 3, pointerEvents: 'none', background: 'rgba(8,13,24,.55)', borderRadius: 99, padding: 2 }}>
             <Mascot size={60} mood={hud.reps > 0 && hud.hintKey === 'counted' ? 'hype' : 'happy'} popKey={hud.reps} />
-          </div>
-        )}
-
-        {duelLike && roundPhase === 'active' && (
-          <div style={{ position: 'absolute', top: 118, left: '50%', transform: 'translateX(-50%)', zIndex: 3, background: timeLeft <= 10 ? 'rgba(220,38,38,.88)' : 'rgba(15,23,42,.78)', padding: '4px 14px', borderRadius: 999, fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 20 }}>
-            ⏱ {timeLeft} {tr('common.sec')}
           </div>
         )}
 
@@ -2388,16 +2425,79 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           </div>
         )}
 
+        {/* Duel scoreboard card (outside mirror wrapper) */}
+        {duelLike && (roundPhase === 'countdown' || roundPhase === 'active' || (oppConnected && !duelResult && roundPhase !== 'finished')) && (
+          <div style={{ position: 'absolute', top: 10, left: 10, right: 10, zIndex: 4, pointerEvents: 'none', background: 'rgba(20,22,31,.95)', borderRadius: 24, border: '1px solid rgba(255,255,255,.09)', padding: '10px 14px 12px', boxShadow: '0 10px 28px rgba(0,0,0,.42)' }}>
+            <div style={{ textAlign: 'center', textTransform: 'uppercase', letterSpacing: '.14em', fontSize: 11, fontWeight: 700, color: '#9ca3af' }}>
+              {mode === 'ranked' ? titleByMode.ranked : titleByMode.duel}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 8 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 0, flex: 1 }}>
+                {renderHexAvatar(profile?.avatarUrl, '#4ade80', myName.trim().slice(0, 1).toUpperCase())}
+                <div style={{ fontWeight: 700, fontSize: 12.5, color: '#ffffff', maxWidth: 105, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 4 }}>{myName}</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 700, color: '#fbbf24', marginTop: 1 }}>
+                  {renderShield('#fbbf24')}
+                  <span>{myElo}</span>
+                </div>
+                {tier && (
+                  <div style={{ fontSize: 10, fontWeight: 600, color: tier.color || '#9ca3af', marginTop: 1, maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {tier.icon} {tierName}
+                  </div>
+                )}
+              </div>
+
+              <div style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 32, color: timeLeft <= 10 && roundPhase === 'active' ? '#f87171' : '#ffffff', lineHeight: 1, flexShrink: 0 }}>
+                {clockText}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 0, flex: 1 }}>
+                {renderHexAvatar(oppAvatar, '#ef4444', isBotMatch ? '🤖' : (oppDisplayName.trim().slice(0, 1).toUpperCase() || 'Б'))}
+                <div style={{ fontWeight: 700, fontSize: 12.5, color: '#ffffff', maxWidth: 105, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 4 }}>
+                  {oppDisplayName}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 700, color: '#d1d5db', marginTop: 1 }}>
+                  {renderShield('#f87171')}
+                  <span>{oppElo ?? '—'}</span>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10 }}>
+              <div style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 26, color: '#4ade80', minWidth: 36, textAlign: 'left', lineHeight: 1 }}>{hud.reps}</div>
+              <div style={{ position: 'relative', height: 11, borderRadius: 999, overflow: 'hidden', flex: 1, display: 'flex', background: '#262b38' }}>
+                <div style={{ width: `${ropePct}%`, height: '100%', background: 'linear-gradient(90deg,#16a34a,#4ade80)', transition: 'width .25s ease' }} />
+                <div style={{ flex: 1, height: '100%', background: 'linear-gradient(90deg,#dc2626,#ef4444)' }} />
+                {hud.reps === oppReps && (
+                  <div style={{ position: 'absolute', left: '50%', top: 0, bottom: 0, width: 2, background: '#ffffff', transform: 'translateX(-50%)' }} />
+                )}
+              </div>
+              <div style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 26, color: '#ef4444', minWidth: 36, textAlign: 'right', lineHeight: 1 }}>{oppReps}</div>
+            </div>
+          </div>
+        )}
+
+        {/* Slim vertical depth meter on right edge during active duel */}
+        {cameraOn && duelLike && roundPhase === 'active' && (
+          <div style={{ position: 'absolute', right: 8, top: '52%', zIndex: 3, pointerEvents: 'none', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+            <div style={{ fontSize: 9, fontWeight: 800, color: '#cbd5e1', textShadow: '0 1px 4px rgba(0,0,0,.8)' }}>{hud.depthPct}%</div>
+            <div style={{ position: 'relative', height: 130, width: 8, borderRadius: 999, background: 'rgba(8,13,24,.6)', overflow: 'hidden' }}>
+              <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: `${Math.max(0, Math.min(100, hud.depthPct))}%`, background: 'linear-gradient(0deg,#16a34a,#4ade80)', borderRadius: 999 }} />
+            </div>
+          </div>
+        )}
+
         {/* Depth bar + technique hint near bottom, above controls */}
         {cameraOn && (
         <div style={{ position: 'absolute', left: 10, right: 10, bottom: 10, zIndex: 3, pointerEvents: 'none' }}>
-          <div style={{ background: 'rgba(8,13,24,.72)', borderRadius: 14, padding: '7px 10px', marginBottom: 8 }}>
-            <div className="between" style={{ fontSize: 10, fontWeight: 800, color: '#cbd5e1', marginBottom: 4 }}>
-              <span>{!hud.ready && cameraOn ? tr('train.readyGo') : tr('train.phasePrefix', { p: phaseLabel })}</span>
-              <span>{ex === 'situp' ? tr('train.amplitude') : tr('train.depth')} {hud.depthPct}%</span>
+          {!(duelLike && roundBusy) && (
+            <div style={{ background: 'rgba(8,13,24,.72)', borderRadius: 14, padding: '7px 10px', marginBottom: 8 }}>
+              <div className="between" style={{ fontSize: 10, fontWeight: 800, color: '#cbd5e1', marginBottom: 4 }}>
+                <span>{!hud.ready && cameraOn ? tr('train.readyGo') : tr('train.phasePrefix', { p: phaseLabel })}</span>
+                <span>{ex === 'situp' ? tr('train.amplitude') : tr('train.depth')} {hud.depthPct}%</span>
+              </div>
+              <div className="bar bar-blue" style={{ height: 9 }}><i style={{ width: `${hud.depthPct}%` }} /></div>
             </div>
-            <div className="bar bar-blue" style={{ height: 9 }}><i style={{ width: `${hud.depthPct}%` }} /></div>
-          </div>
+          )}
           <div style={{ ...hintBannerStyle, border: '1px solid', borderRadius: 16, padding: '10px 12px', fontWeight: 800, fontSize: 13.5, lineHeight: 1.3, textAlign: 'center', boxShadow: '0 6px 20px rgba(0,0,0,.35)' }}>
             {cameraOn ? hintText : (hud.reps > 0 ? tr('train.camOffCountSaved', { n: hud.reps }) : tr('train.camOffFollow'))}
           </div>
@@ -2459,6 +2559,18 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
         {mode === 'ranked' && !searching && !oppConnected && !roundBusy && !duelResult && (
           <div className="card center" style={{ padding: 16, borderColor: 'rgba(251,191,36,.4)' }}>
+            {isDailyDuel && (
+              <div
+                className="small bold"
+                style={{
+                  marginBottom: 10, fontSize: 12.5, lineHeight: 1.4, color: '#86efac',
+                  background: 'rgba(34,197,94,.12)', border: '1px solid rgba(74,222,128,.35)',
+                  borderRadius: 12, padding: '9px 12px',
+                }}
+              >
+                {tr('train.dailyReadyLine')}
+              </div>
+            )}
             <Mascot size={116} mood="hype" line={tr('auto.train.rankedMascotLine', undefined, 'Готов к честному бою на рейтинг? Камера следит за техникой — побеждает сильнейший!')} />
             <div className="h2 mt8">{tr('train.rankedTitle', { ex: exNameOf(ex) })}</div>
             <div className="small muted mt8">{tr('auto.train.yourEloRating', { elo: myElo }, 'Твой рейтинг: {elo} ELO')}{tier ? ` · ${tierName}` : ''}</div>
@@ -2478,16 +2590,34 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                 void startSearch();
               }}
             >
-              {cameraOn ? tr('train.findOpponent') : camError ? tr('auto.train.retryCamAndSearch', undefined, 'Попробовать снова — включить камеру и искать') : tr('auto.train.camAndFindOpp', undefined, 'Включить камеру и искать соперника')}
+              {isDailyDuel
+                ? tr('daily.ctaFight')
+                : cameraOn
+                  ? tr('train.findOpponent')
+                  : camError
+                    ? tr('auto.train.retryCamAndSearch', undefined, 'Попробовать снова — включить камеру и искать')
+                    : tr('auto.train.camAndFindOpp', undefined, 'Включить камеру и искать соперника')}
             </button>
+            {isDailyDuel && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-block mt8"
+                disabled={camStatus === 'model' || camStatus === 'camera'}
+                onClick={async () => {
+                  if (!cameraOnRef.current) { const ok = await startCamera(); if (!ok) return; }
+                  void startBotMatchRef.current();
+                }}
+              >
+                {tr('train.botNowBtn')}
+              </button>
+            )}
           </div>
         )}
 
-        {cameraOn && (
+        {cameraOn && !(duelLike && roundBusy) && (
           <div className="row" style={{ gap: 8 }}>
             <button className="btn btn-dark btn-sm" style={{ flex: 1 }} onClick={handleStopCameraClick}>{tr('train.disconnectCam')}</button>
             {!duelLike && <button className="btn btn-outline btn-sm" onClick={() => resetLocalCounter()}>{tr('train.resetSet')}</button>}
-            {duelLike && !roundBusy && <button className="btn btn-outline btn-sm" onClick={() => { resetLocalCounter(); sendPeer({ t: 'n', n: 0 }); }}>{tr('train.resetSet')}</button>}
           </div>
         )}
 
@@ -2530,7 +2660,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
               </button>
             )}
 
-            {oppConnected && (
+            {oppConnected && !roundBusy && (
               <div className="row center" style={{ justifyContent: 'center', gap: 10 }}>
                 {EMOS.map((e) => (
                   <button key={e} className="btn btn-dark btn-sm" style={{ fontSize: 22, padding: '8px 12px' }} onClick={() => sendEmoji(e)}>{e}</button>
@@ -2549,10 +2679,15 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             <div style={{ flex: 1, minWidth: 0 }}>
               <div className="bold" style={{ fontSize: 16 }}>{tr('auto.train.searchingLevel', undefined, 'Ищем соперника твоего уровня…')}</div>
               <div className="small muted mt8">{tr('auto.train.searchElapsedInfo', { s: searchElapsed, n: searchAttempt + 1 }, 'Прошло {s} с · попытка {n}')}</div>
-              <div className="small mt8" style={{ color: '#fcd34d' }}>{tr('tickets.botCountdown', { s: Math.max(0, 90 - searchElapsed) })}</div>
+              <div className="small mt8" style={{ color: '#fcd34d' }}>{tr('tickets.botCountdown', { s: Math.max(0, RANKED_BOT_FALLBACK_SEC - searchElapsed) })}</div>
               {searchAttempt >= 1 && <div className="small mt8" style={{ color: '#fcd34d' }}>{tr('auto.train.wideningSearch', undefined, 'Расширяю поиск рейтинга')}</div>}
             </div>
           </div>
+          {isDailyDuel && (
+            <button className="btn btn-primary btn-block mt12" onClick={() => { void startBotMatchRef.current(); }}>
+              {tr('train.botNowBtn')}
+            </button>
+          )}
           <button className="btn btn-danger btn-block mt12" onClick={cancelSearch}>{tr('auto.train.cancelSearch', undefined, 'Отменить поиск')}</button>
         </div>
       )}
@@ -2749,6 +2884,28 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           <h2 className="h1 mt12" style={{ color: duelResult.outcome === 'win' ? '#4ade80' : duelResult.outcome === 'lose' ? '#fca5a5' : '#fcd34d' }}>{duelResult.title}</h2>
           <div className="small muted mt8">{duelResult.subtitle}</div>
 
+          {duelResult.confirmed && profile?.streakToday && (
+            <div
+              className="card mt12"
+              style={{
+                textAlign: 'center', padding: '12px 14px',
+                background: 'linear-gradient(135deg, rgba(251,191,36,.16), rgba(34,197,94,.14)), rgba(28,38,56,.95)',
+                border: '1px solid rgba(251,191,36,.45)',
+              }}
+            >
+              <div className="bold" style={{ fontSize: 17, color: '#fbbf24' }}>
+                {streakGrew ? tr('train.ceremonyStreakGrew', { n: streakNow }) : tr('train.ceremonyStreakKept', { n: streakNow })}
+              </div>
+              {(xpDelta > 0 || coinsDelta > 0) && (
+                <div className="row center mt8" style={{ justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {xpDelta > 0 && <span className="chip chip-blue">+{xpDelta} XP</span>}
+                  {coinsDelta > 0 && <span className="chip chip-gold">+{coinsDelta} 💰</span>}
+                </div>
+              )}
+              <div className="small muted" style={{ marginTop: 8 }}>{tr('train.ceremonyTomorrow')}</div>
+            </div>
+          )}
+
           <div className="card mt16" style={{ padding: 16, background: 'rgba(255,255,255,.04)' }}>
             <div className="row between">
               <div className="col center" style={{ flex: 1 }}>
@@ -2782,20 +2939,53 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           </div>
 
           {mode === 'ranked' && (
-            <div className="card mt12" style={{ padding: '10px 12px', background: 'rgba(251,191,36,.06)', border: '1px solid rgba(251,191,36,.28)' }}>
-              {!duelResult.eloPending && (
-                <div className="small bold" style={{ color: duelResult.outcome === 'win' ? '#4ade80' : duelResult.outcome === 'lose' ? '#fca5a5' : '#fcd34d' }}>
-                  {duelResult.outcome === 'win' ? tr('tickets.settleWin') : duelResult.outcome === 'draw' ? tr('tickets.settleDraw') : tr('tickets.settleLose')}
-                </div>
-              )}
-              <div className="small muted mt8" style={{ marginTop: duelResult.eloPending ? 0 : 6 }}>
-                {tr('tickets.balanceNow', { n: duelResult.ticketsLeft ?? duelTickets })}
+            duelResult.dailyFree ? (
+              <div className="card mt12" style={{ padding: '10px 12px', background: 'rgba(255,255,255,.04)' }}>
+                <div className="small bold" style={{ color: '#86efac' }}>{tr('train.freeDailyBotNote')}</div>
               </div>
-            </div>
+            ) : (
+              <div className="card mt12" style={{ padding: '10px 12px', background: 'rgba(251,191,36,.06)', border: '1px solid rgba(251,191,36,.28)' }}>
+                {!duelResult.eloPending && (
+                  <div className="small bold" style={{ color: duelResult.outcome === 'win' ? '#4ade80' : duelResult.outcome === 'lose' ? '#fca5a5' : '#fcd34d' }}>
+                    {duelResult.outcome === 'win' ? tr('tickets.settleWin') : duelResult.outcome === 'draw' ? tr('tickets.settleDraw') : tr('tickets.settleLose')}
+                  </div>
+                )}
+                <div className="small muted mt8" style={{ marginTop: duelResult.eloPending ? 0 : 6 }}>
+                  {tr('tickets.balanceNow', { n: duelResult.ticketsLeft ?? duelTickets })}
+                </div>
+              </div>
+            )
           )}
 
           <div className="col mt16" style={{ gap: 8 }}>
             {mode === 'ranked' ? (
+              duelResult.dailyFree ? (
+                <>
+                  <button
+                    className="btn btn-gold btn-block"
+                    onClick={() => {
+                      clearRoundTimers();
+                      prepareAnotherRound();
+                      void startBotMatchRef.current();
+                    }}
+                  >
+                    {tr('train.botNowBtn')}
+                  </button>
+                  <button
+                    className="btn btn-secondary btn-block"
+                    onClick={() => {
+                      clearRoundTimers();
+                      destroyConnAndPeer();
+                      setOppConnected(false);
+                      setConnState('idle');
+                      prepareAnotherRound();
+                      void startSearch();
+                    }}
+                  >
+                    {tr('train.findOpponent')}
+                  </button>
+                </>
+              ) : (
               <>
                 {((duelResult.ticketsLeft ?? duelTickets) > 0) ? (
                   <>
@@ -2807,6 +2997,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                         setOppConnected(false);
                         setConnState('idle');
                         setOppName('');
+                        setOppAvatar(null);
                         setOppElo(null);
                         prepareAnotherRound();
                         void startSearch();
@@ -2833,6 +3024,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
                   </button>
                 )}
               </>
+              )
             ) : (
               <button className="btn btn-primary btn-block" onClick={prepareAnotherRound}>{tr('auto.train.anotherRound', undefined, 'Ещё раунд')}</button>
             )}

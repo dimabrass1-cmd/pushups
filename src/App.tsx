@@ -171,6 +171,9 @@ export default function App() {
       // store will fetch incomingChallenge; land user on duel hub where challenge card appears
       clearStartParam();
       if (route.path !== '/duel') go('/duel');
+    } else if (sp === 'duel') {
+      clearStartParam();
+      if (route.path !== '/duel') go('/duel');
     }
   }, [go]); // eslint-disable-line react-hooks/exhaustive-deps
 

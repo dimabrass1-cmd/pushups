@@ -255,6 +255,14 @@ Deno.serve(async (req: Request) => {
           p_is_bot: body.isBot === true, p_bot_elo: Math.round(Number(body.botElo) || 1000),
         });
       }
+      case 'start_daily_bot': {
+        const sessionId = body.sessionId && UUID_RE.test(String(body.sessionId)) ? String(body.sessionId) : null;
+        if (!sessionId) return Response.json({ ok: false, error: 'bad session' }, { headers: CORS });
+        return await sendRpc('pb_daily_bot_start', {
+          p_user: uid, p_session_id: sessionId, p_ex: String(body.ex || 'push'),
+          p_bot_elo: Math.round(Number(body.botElo) || 1000),
+        });
+      }
       case 'finish_bot_duel': {
         const sessionId = body.sessionId && UUID_RE.test(String(body.sessionId)) ? String(body.sessionId) : null;
         if (!sessionId) return Response.json({ ok: false, error: 'bad session' }, { headers: CORS });

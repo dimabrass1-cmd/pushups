@@ -62,11 +62,8 @@ Deno.serve(async (req: Request) => {
   if (toSend.length) {
     const uids = toSend.map((x) => String(x.u.id));
     const dates = Array.from(new Set(toSend.map((x) => x.today)));
-    const { data: wk } = await db.from('workouts').select('user_id, day').in('user_id', uids).in('day', dates);
-    const trainedSet = new Set((wk || []).map((w) => `${w.user_id}_${w.day}`));
-    const { data: quests } = await db.from('daily_quests').select('user_id, day, target, progress, exercise').eq('code', 'main').in('user_id', uids).in('day', dates);
-    const qmap: Record<string, Record<string, unknown>> = {};
-    for (const q of quests || []) qmap[`${q.user_id}_${q.day}`] = q;
+    const { data: sd } = await db.from('streak_days').select('user_id, day').in('user_id', uids).in('day', dates);
+    const trainedSet = new Set((sd || []).map((w) => `${w.user_id}_${w.day}`));
 
     // Send sequentially in small chunks to respect Telegram rate limits (<= ~25 msg/s)
     for (let i = 0; i < toSend.length; i += 15) {
@@ -75,10 +72,8 @@ Deno.serve(async (req: Request) => {
         const { u, kind, today } = item;
         const key = `${u.id}_${today}`;
         const trained = trainedSet.has(key);
-        const q = qmap[key];
-        const remaining = q ? Math.max(1, Number(q.target) - Number(q.progress)) : null;
         if (trained) {
-          // Already trained: no reminder needed; mark day handled so evening risk won't nag either
+          // Streak already secured today (duel or recovery/freeze): mark day handled so evening risk won't nag either
           const upd: Record<string, unknown> = {};
           if (kind === 'habit' || localHour(validTz(u.timezone)) === Number(u.push_hour || 19)) upd.last_habit_push_date = today;
           if (localHour(validTz(u.timezone)) >= 19) upd.streak_risk_push_date = today;
@@ -88,19 +83,18 @@ Deno.serve(async (req: Request) => {
         const streak = Number(u.streak_current) || 0;
         let text = '';
         if (kind === 'risk') {
-          text = `🥒 <b>Серия ${streak} ${plural(streak, 'день', 'дня', 'дней')} под угрозой!</b>\nОгурчик не хочет её терять. Сделай ${remaining && remaining <= 40 ? remaining : 'несколько'} повторений до конца дня — и завтра продолжим.`;
+          text = `🥒 <b>Серия ${streak} ${plural(streak, 'день', 'дня', 'дней')} под угрозой!</b>\nОгурчик не хочет её терять. Сыграй одну дуэль до конца дня — и завтра продолжим!`;
         } else {
           const variants = [
-            `🥒 Огурчик размялся и ждёт тебя! ${remaining ? `Осталось всего <b>${remaining}</b> повторений до цели дня.` : 'Пора закрыть цель дня.'}`,
+            `⚔️ Огурчик размялся и ждёт соперника — то есть тебя! Одна дуэль на 60 секунд сегодня — и день засчитан в серию.`,
             streak > 0
-              ? `🔥 Серия <b>${streak} ${plural(streak, 'день', 'дня', 'дней')}</b> держится благодаря тебе. Поддержим её сегодня? Начни с малого — я посчитаю!`
-              : `💪 Новый день — новая цель! Отжимания с камерой, Огурчик на связи. Проверим, сколько сегодня сделаешь?`,
-            `🏋️ План на сегодня простой: ${q ? `${q.target} повторений цели` : 'один честный подход'}. Я уже в повязке и готов считать.`,
+              ? `🔥 Серия <b>${streak} ${plural(streak, 'день', 'дня', 'дней')}</b> держится на дуэлях. Сыграй один бой сегодня, чтобы продлить её!`
+              : `💪 Новый день — новый бой! Найди соперника или позови друга — камера честно посчитает каждый повтор.`,
           ];
           const seed = (String(u.id).charCodeAt(0) + today.charCodeAt(8) * 31) % variants.length;
           text = variants[seed];
         }
-        const res = await sendTg(Number(u.telegram_id), text, [[{ text: '💪 Начать тренировку', web_app: { url: `${APP_URL}?startapp=train` } }]]);
+        const res = await sendTg(Number(u.telegram_id), text, [[{ text: '⚔️ Сыграть дуэль', web_app: { url: `${APP_URL}?startapp=duel#/duel` } }]]);
         if (res.ok) {
           pushesSent++;
           const upd: Record<string, unknown> = {};

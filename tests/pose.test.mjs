@@ -248,22 +248,104 @@ function pushupFrontLm({ elbowDeg = 168 } = {}) {
   return { lm, w: lm.map(p => ({ ...p })) };
 }
 
-test('pushups front view: head-to-phone axial geometry counts reps and never demands side turn', () => {
+test('pushups front view: axial front-facing pose is rejected in favor of side view with legs', () => {
   const eng = new RepEngine('push');
   eng.setViewMode('front');
-  runSeq(eng, Array.from({ length: 10 }, () => pushupFrontLm({ elbowDeg: 166 })));
-  assert.equal(eng.ready, true, 'arms extended facing camera should arm engine');
-  let t = 400;
-  for (let r = 0; r < 5; r++) {
+  const last = runSeq(eng, Array.from({ length: 40 }, () => pushupFrontLm({ elbowDeg: 166 }))).last;
+  assert.equal(eng.ready, false, 'front-facing pose with hidden legs must not arm push engine');
+  assert.equal(eng.reps, 0);
+  assert.ok(last.hintKey === 'turn_side_push' || last.hintKey === 'push_show_legs', `got hint ${last.hintKey}`);
+});
+
+function pushupKneelLm({ elbowDeg = 168 } = {}) {
+  const base = pushupLm({ elbowDeg });
+  const H = base.lm[23];
+  const K = pt(H.x - 0.05, H.y + 0.28);
+  const A = pt(H.x - 0.33, H.y + 0.29);
+  for (const [iL, iR] of [[25, 26], [27, 28]]) {
+    base.lm[iL] = iL === 25 ? K : A;
+    base.lm[iR] = pt(base.lm[iL].x, base.lm[iL].y + 0.01, 0.7);
+  }
+  return { lm: base.lm, w: base.lm.map(p => ({ ...p })) };
+}
+
+test('pushups anti-cheat: kneeling elbow/head dips with legs visible count 0 reps and show knees_bent', () => {
+  const eng = new RepEngine('push');
+  runSeq(eng, Array.from({ length: 15 }, () => pushupKneelLm({ elbowDeg: 170 })));
+  assert.equal(eng.ready, false);
+  let t = 500;
+  for (let r = 0; r < 10; r++) {
     const seq = [
-      ...ramp(166, 86, 10, a => pushupFrontLm({ elbowDeg: a })),
-      ...Array.from({ length: 3 }, () => pushupFrontLm({ elbowDeg: 86 })),
-      ...ramp(86, 166, 10, a => pushupFrontLm({ elbowDeg: a })),
-      ...Array.from({ length: 4 }, () => pushupFrontLm({ elbowDeg: 166 })),
+      ...ramp(170, 80, 10, a => pushupKneelLm({ elbowDeg: a })),
+      ...Array.from({ length: 4 }, () => pushupKneelLm({ elbowDeg: 80 })),
+      ...ramp(80, 170, 10, a => pushupKneelLm({ elbowDeg: a })),
     ];
     t = runSeq(eng, seq, t).endTs + 250;
   }
-  assert.equal(eng.reps, 5, `expected 5 front pushups, got ${eng.reps}`);
+  assert.equal(eng.reps, 0, `kneeling pushups must not count, got ${eng.reps}`);
+  const last = eng.pushFrame(pushupKneelLm({ elbowDeg: 170 }).lm, pushupKneelLm({ elbowDeg: 170 }).w, t);
+  assert.equal(last.hintKey, 'knees_bent');
+  assert.equal(last.formIssue, 'knees_bent');
+});
+
+test('pushups anti-cheat: reps do not arm or count when knees/ankles are out of frame', () => {
+  const eng = new RepEngine('push');
+  const hiddenLegs = () => {
+    const f = pushupLm({ elbowDeg: 170 });
+    for (const i of [25, 26, 27, 28]) f.lm[i] = pt(0.5, 0.95, 0.05);
+    return { lm: f.lm, w: f.lm.map(p => ({ ...p })) };
+  };
+  let last;
+  for (let i = 0; i < 30; i++) last = eng.pushFrame(hiddenLegs().lm, hiddenLegs().w, i * 33);
+  assert.equal(eng.ready, false);
+  assert.equal(last.hintKey, 'push_show_legs');
+  assert.equal(last.formIssue, 'legs_hidden');
+});
+
+test('pushups anti-cheat: bending knees mid-rep invalidates that rep without wiping score, clean next rep counts', () => {
+  const eng = new RepEngine('push');
+  runSeq(eng, Array.from({ length: 10 }, () => pushupLm({ elbowDeg: 170 })));
+  assert.equal(eng.ready, true);
+  let t = 400;
+  const bendLegs = (base, kneeFlexDeg = 95) => {
+    const H = base.lm[23], A = base.lm[27];
+    const dx = A.x - H.x, dy = A.y - H.y, d = Math.hypot(dx, dy);
+    const yOff = (d / 2) / Math.tan((kneeFlexDeg / 2) * D2R);
+    const ux = -dy / d, uy = dx / d; // perpendicular direction
+    const kNew = pt((H.x + A.x) / 2 + ux * yOff, (H.y + A.y) / 2 + uy * yOff);
+    for (const i of [25, 26]) {
+      base.lm[i] = i === 25 ? kNew : pt(kNew.x, kNew.y + 0.01, 0.9);
+    }
+    return { lm: base.lm, w: base.lm.map(p => ({ ...p })) };
+  };
+  // Clean first rep
+  let seq = [
+    ...ramp(170, 82, 10, a => pushupLm({ elbowDeg: a })),
+    ...Array.from({ length: 4 }, () => pushupLm({ elbowDeg: 82 })),
+    ...ramp(82, 170, 10, a => pushupLm({ elbowDeg: a })),
+    ...Array.from({ length: 8 }, () => pushupLm({ elbowDeg: 170 })),
+  ];
+  t = runSeq(eng, seq, t).endTs + 300;
+  assert.equal(eng.reps, 1, 'baseline straight-leg pushup should count');
+
+  // Second rep with knees bent at bottom for ~330ms then restored
+  const bentSeq = [
+    ...ramp(170, 82, 10, a => pushupLm({ elbowDeg: a })),
+    ...Array.from({ length: 10 }, () => bendLegs(pushupLm({ elbowDeg: 82 }))),
+    ...ramp(82, 170, 10, a => pushupLm({ elbowDeg: a })),
+  ];
+  const res2 = runSeq(eng, bentSeq, t);
+  assert.ok(res2.events.length === 0, `knee-bent rep must be rejected, got events ${res2.events.length}`);
+  t = res2.endTs + 500;
+
+  // Third clean rep still counts (score was never reset)
+  seq = [
+    ...ramp(170, 82, 10, a => pushupLm({ elbowDeg: a })),
+    ...Array.from({ length: 4 }, () => pushupLm({ elbowDeg: 82 })),
+    ...ramp(82, 170, 10, a => pushupLm({ elbowDeg: a })),
+  ];
+  runSeq(eng, seq, t);
+  assert.equal(eng.reps, 2);
 });
 
 // Squat without ankles (feet cropped out) and without wrists/elbows: shoulders, hips, knees only.
