@@ -1,5 +1,6 @@
 import { Mascot } from '../../game/mascot';
 import { haptic } from '../../lib/telegram';
+import { allowedAvatarImgSrc } from '../../lib/avatarUrl';
 import type { Profile } from '../../lib/types';
 import type { DuelResultState, Mode } from '../../game/trainUtils';
 import { ModalShell } from './ModalShell';
@@ -18,6 +19,7 @@ interface Props {
   coinsDelta: number;
   myName: string;
   oppDisplayName: string;
+  oppAvatarSrc?: string | null;
   clearRoundTimers: () => void;
   prepareAnotherRound: () => void;
   onStartBotMatch: () => Promise<void>;
@@ -34,10 +36,11 @@ interface Props {
 
 export function DuelResultModal({
   tr, duelResult, profile, mode, duelTickets, streakGrew, streakNow, xpDelta, coinsDelta,
-  myName, oppDisplayName, clearRoundTimers, prepareAnotherRound, onStartBotMatch,
+  myName, oppDisplayName, oppAvatarSrc, clearRoundTimers, prepareAnotherRound, onStartBotMatch,
   destroyConnAndPeer, setOppConnected, setConnState, setOppName, setOppAvatar, setOppElo,
   onStartSearch, onBuyTickets, go,
 }: Props) {
+  const safeOppAvatarSrc = allowedAvatarImgSrc(oppAvatarSrc);
   return (
     <ModalShell>
       <Mascot size={150} mood={duelResult.outcome === 'win' ? 'hype' : duelResult.outcome === 'lose' ? 'sad' : 'happy'} line={duelResult.title} />
@@ -74,6 +77,15 @@ export function DuelResultModal({
           </div>
           <div className="h1 muted">:</div>
           <div className="col center" style={{ flex: 1 }}>
+            {safeOppAvatarSrc && (
+              <img
+                src={safeOppAvatarSrc}
+                alt=""
+                referrerPolicy="no-referrer"
+                decoding="async"
+                style={{ width: 56, height: 56, borderRadius: '50%', objectFit: 'cover', marginBottom: 6, border: '2px solid rgba(56,189,248,.5)' }}
+              />
+            )}
             <div className="small muted">{oppDisplayName}</div>
             <div style={{ fontFamily: "'Rubik', sans-serif", fontSize: 44, fontWeight: 900, color: '#38bdf8' }}>{duelResult.oppScore}</div>
           </div>

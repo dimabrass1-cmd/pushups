@@ -45,6 +45,7 @@ import { camErrorText, isModelLoadError, openCameraStream, stopMediaStream } fro
 import { WorkoutResultModal } from '../components/train/WorkoutResultModal';
 import { DuelResultModal } from '../components/train/DuelResultModal';
 import { allowedAvatarImgSrc, resolveAvatarSrc, sanitizePeerAvatarUrl } from '../lib/avatarUrl';
+import { BOT_PERSONAS, isBotPersonaId } from '../lib/botPersonas';
 
 export function TrainPage({ search, go }: { search: Record<string, string>; go: (to: string) => void }) {
   const { t: tr, isRtl } = useI18n();
@@ -2073,9 +2074,13 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       setOppReps(0);
       setOppReady(true);
       setOppElo(Number(r.botElo) || botEloHint);
-      const botName = trRef.current('tickets.botName', undefined, 'Бот Огурчик');
+      const rawBotPersona: unknown = r?.botPersona;
+      const pid = isBotPersonaId(rawBotPersona) ? rawBotPersona : null;
+      const botName = pid
+        ? trRef.current(BOT_PERSONAS[pid].nameKey)
+        : trRef.current('tickets.botName', undefined, 'Бот Огурчик');
       setOppName(botName);
-      setOppAvatar(null);
+      setOppAvatar(pid ? BOT_PERSONAS[pid].avatarSrc : null);
       roleRef.current = null;
       isHostRoundRef.current = true;
       setIsHostInRound(true);
@@ -2570,6 +2575,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             : tr('tier.legend', undefined, 'Легенда'))
     : '';
   const oppDisplayName = oppName || tr('auto.train.opponentFallback', undefined, 'Соперник');
+  const safeOppAvatarSrc = allowedAvatarImgSrc(oppAvatar);
   const duelLike = mode === 'duel' || mode === 'ranked';
   const roundBusy = roundPhase === 'countdown' || roundPhase === 'active';
   const duelFullscreenCam = mode === 'duel' ? cameraOn : (duelLike && roundBusy && cameraOn);
@@ -3394,7 +3400,17 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
 
       {mode === 'ranked' && !searching && oppConnected && !roundBusy && !duelResult && (
         <div className="card mt12 center">
-          <Mascot size={96} mood="hype" line={tr('auto.train.oppFoundShort', { name: oppDisplayName }, 'Соперник найден: {name}')} />
+          {isBotMatch && safeOppAvatarSrc ? (
+            <img
+              src={safeOppAvatarSrc}
+              alt={oppDisplayName}
+              referrerPolicy="no-referrer"
+              decoding="async"
+              style={{ width: 84, height: 84, borderRadius: 20, objectFit: 'cover', border: '2px solid rgba(239,68,68,.5)' }}
+            />
+          ) : (
+            <Mascot size={96} mood="hype" line={tr('auto.train.oppFoundShort', { name: oppDisplayName }, 'Соперник найден: {name}')} />
+          )}
           <div className="bold mt8">
             {oppElo
               ? tr('auto.train.oppFoundElo', { name: oppDisplayName, elo: oppElo }, 'Соперник найден: {name} · ELO {elo}')
@@ -3460,6 +3476,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
           coinsDelta={coinsDelta}
           myName={myName}
           oppDisplayName={oppDisplayName}
+          oppAvatarSrc={safeOppAvatarSrc}
           clearRoundTimers={clearRoundTimers}
           prepareAnotherRound={prepareAnotherRound}
           onStartBotMatch={() => startBotMatchRef.current()}

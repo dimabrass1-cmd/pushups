@@ -32,6 +32,7 @@
 - Do NOT change exercise recognition thresholds or view modes without an explicit user request.
 - ELO is per exercise: `pb_apply_duel_player` uses `p_ex` (push/squat/situp ratings are separate).
 - Bot duel scores are computed server-side from `bot_schedule` — never trust client-supplied bot results.
+- Bot personas (`chloe`, `david`, `moisha`) are chosen randomly on the server per new bot session and persisted in `duel_sessions.bot_persona` (reused `sessionId` never re-rolls); persona pace is baked into `bot_schedule` via `pb_bot_persona_schedule` (keep multipliers so an average athlete can win, and keep `>=10` reps and `>=900` ms gaps). Persona names are localized in all 8 locales (`bot.name.*`), avatars live at `public/img/bots/*.jpg` and are allowlisted in `allowedAvatarImgSrc` (never import them into TS or widen `sanitizePeerAvatarUrl`).
 - Offline workouts are idempotent by `(user_id, client_id)` UUID (`clientId`).
 - Economy daily buckets (`duel_tickets_day`, `duel_coins_day`, challenge reward day) use the **UTC day**, never user-editable `profiles.timezone`; free daily bot window is rolling 24h. Do not tie paid-currency caps to editable timezone.
 - Started or opponent-joined PvP matches are NEVER cancelled/refunded by `pb_refund_duel_ticket` (`match_already_started`); refund is only for unjoined `waiting` lobbies, fresh (<45s) paid bot starts, or `pb_cleanup_stale_duels()` (cron-called). One-sided timeout after 65s forfeits to the present reporter; `stake=false` friendly matches never award ELO/XP/coins/streak.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sanitizePeerAvatarUrl, EXPECTED_SUPABASE_HOST } from '../src/lib/avatarUrl.ts';
+import { sanitizePeerAvatarUrl, allowedAvatarImgSrc, EXPECTED_SUPABASE_HOST } from '../src/lib/avatarUrl.ts';
 import { SUPABASE_URL } from '../src/lib/env.ts';
 
 test('EXPECTED_SUPABASE_HOST matches SUPABASE_URL hostname', () => {
@@ -47,5 +47,14 @@ test('sanitizePeerAvatarUrl rejects untrusted hosts, non-https, spoofed suffixes
   ];
   for (const v of rejected) {
     assert.equal(sanitizePeerAvatarUrl(v), null, `expected null for ${String(v).slice(0, 40)}`);
+  }
+});
+
+test('allowedAvatarImgSrc allows exact bot persona photos and rejects lookalikes', () => {
+  for (const src of ['./img/bots/chloe.jpg', './img/bots/david.jpg', './img/bots/moisha.jpg']) {
+    assert.equal(allowedAvatarImgSrc(src), src);
+  }
+  for (const src of ['./img/bots/evil.jpg', 'img/bots/chloe.jpg', './img/bots/chloe.png', './img/bots/../bots/chloe.jpg', 'javascript:alert(1)']) {
+    assert.equal(allowedAvatarImgSrc(src), null);
   }
 });

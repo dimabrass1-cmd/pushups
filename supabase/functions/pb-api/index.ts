@@ -536,14 +536,33 @@ Deno.serve(async (req: Request) => {
         return Response.json({ ok: true, payload: data.payload, paid: Boolean(data.paid_at), tickets: data.tickets }, { headers: CORS });
       }
       case 'duel_history': {
-        const { data } = await db.from('matches').select('id, player1_id, player2_id, winner_id, score1, score2, ex, finished_at, is_bot')
+        const { data } = await db.from('matches').select('id, player1_id, player2_id, winner_id, score1, score2, ex, finished_at, is_bot, room')
           .or(`player1_id.eq.${uid},player2_id.eq.${uid}`).eq('status', 'finished').order('finished_at', { ascending: false }).limit(8);
         const ids = new Set<string>();
-        for (const m of data || []) { if (!m.is_bot) ids.add(String(m.player1_id === uid ? m.player2_id : m.player1_id)); }
+        const botSessionIds = new Set<string>();
+        const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        for (const m of data || []) {
+          if (!m.is_bot) {
+            ids.add(String(m.player1_id === uid ? m.player2_id : m.player1_id));
+          } else if (typeof m.room === 'string' && m.room.startsWith('bot_')) {
+            const sid = m.room.slice(4);
+            if (uuidRe.test(sid)) botSessionIds.add(sid);
+          }
+        }
         const names: Record<string, string> = {};
         if (ids.size) {
           const { data: ps } = await db.from('profiles').select('id, display_name, username').in('id', Array.from(ids));
           for (const p of ps || []) names[p.id] = p.display_name || p.username;
+        }
+        const botPersonas: Record<string, string> = {};
+        if (botSessionIds.size) {
+          const { data: sessions, error: botPersonaError } = await db.from('duel_sessions')
+            .select('id, bot_persona').in('id', Array.from(botSessionIds));
+          if (!botPersonaError) {
+            for (const s of sessions || []) {
+              if (typeof s.bot_persona === 'string' && s.bot_persona) botPersonas[String(s.id)] = s.bot_persona;
+            }
+          }
         }
         return Response.json({
           ok: true,
@@ -556,6 +575,7 @@ Deno.serve(async (req: Request) => {
               id: m.id, ex: m.ex, myScore: myS, oppScore: opS,
               result: myS > opS ? 'win' : myS < opS ? 'lose' : 'draw',
               isBot: Boolean(m.is_bot),
+              botPersona: m.is_bot ? (botPersonas[String(m.room || '').slice(4)] || null) : null,
               opponentName: m.is_bot ? null : (names[oppId] || null), finishedAt: m.finished_at,
             };
           }),

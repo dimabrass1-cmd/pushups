@@ -8,10 +8,13 @@ export const DEFAULT_CFG = {
     topRefMin: 150,        // clamp adaptive extended-elbow reference
     downDropFromTop: 40,   // bottom threshold = topRef - 40 ...
     downMinAngle: 100,
-    downMaxAngle: 116,     // ... capped at 116 deg (catches real ROM without demanding chest-to-floor 94)
-    exitFromTop: 18,       // return above topRef - 18 finishes a down phase
-    minDownPhaseMs: 240,   // descent+bottom time must be real, not a 1-frame spike
-    minRepIntervalMs: 460,
+    downMaxAngle: 113,     // ... capped at 113 deg (catches real ROM without crediting 114+ partials)
+    exitFromTop: 18,       // return near working lockout finishes a down phase
+    minDownPhaseMs: 170,   // top-band-exit to lockout-return time must be real, not a 1-frame spike
+    minBottomBelowMs: 40,  // accumulated time near bottom band required within that descent
+    minRepIntervalMs: 320, // supports fast clean cadence up to ~3 reps/s without merging reps
+    readyMinMs: 130,       // clean top hold time required to arm (FPS-independent)
+    legFormTaintMs: 100,   // brief (<100ms) leg landmark flicker forgiven; sustained bend taints rep
     pauseResetMs: 10000,
     maxBodyTiltDeg: 46,    // shoulder-hip line elevation vs floor; standing ~75-90 deg rejected
     uprightDisarmMs: 380,
@@ -106,6 +109,7 @@ export class RepEngine {
       if (this.exercise === 'push') {
         this.ready = false;
         this.readyFrames = 0;
+        this.readyMs = 0;
         this.phase = 'up';
         this.buf = [];
         this.smoothA = null;
@@ -167,6 +171,14 @@ export class RepEngine {
     this.legSide = 1;
     this.legIssueMs = 0;
     this.kneeAngle = null;
+    this.readyMs = 0;
+    this.needTop = false;
+    this.cycleStartTs = 0;
+    this.upExitTarget = 0;
+    this.downEnterTarget = 0;
+    this.bottomBelowMs = 0;
+    this.bottomFaultHint = null;
+    this.hintHoldUntilTs = 0;
     this._viewSwitchFrames = 0;
     this._repEvents = 0;
     return emit ? this.summary() : undefined;
@@ -190,10 +202,30 @@ export class RepEngine {
     if (this.ready && nowMs - this.dropSinceTs > (cfg.dropoutResetMs || 900)) {
       this.ready = false;
       this.readyFrames = 0;
+      this.readyMs = 0;
       this.dropSinceTs = 0;
       return true;
     }
     return false;
+  }
+
+  _smoothPushElbow(raw, nowMs, dtMs) {
+    if (!Number.isFinite(raw)) return NaN;
+    const st = this.smoothMap.pushElbow || { times: [], vals: [], val: null };
+    st.times.push(nowMs);
+    st.vals.push(raw);
+    while (st.times.length > 1 && (nowMs - st.times[0] > 45 || st.times.length > 3)) {
+      st.times.shift();
+      st.vals.shift();
+    }
+    const sorted = [...st.vals].sort((x, y) => x - y);
+    const n = sorted.length;
+    const med = n % 2 ? sorted[n >> 1] : (sorted[(n >> 1) - 1] + sorted[n >> 1]) / 2;
+    const alpha = st.val === null ? 1 : (Math.abs(med - st.val) > 16 ? 0.85 : 1 - Math.exp(-Math.max(1, dtMs) / 32));
+    st.val = st.val === null ? med : st.val * (1 - alpha) + med * alpha;
+    this.smoothMap.pushElbow = st;
+    this.smoothA = st.val;
+    return st.val;
   }
 
   _touchPresent() {
@@ -266,7 +298,18 @@ export class RepEngine {
   }
 
   pushFrame(lm, w, nowMs, aspect = 4 / 3) {
-    const dtMs = this.lastFrameTs ? Math.min(200, Math.max(1, nowMs - this.lastFrameTs)) : 33;
+    const gapMs = this.lastFrameTs ? nowMs - this.lastFrameTs : 0;
+    const dtMs = this.lastFrameTs ? Math.min(200, Math.max(1, gapMs)) : 33;
+    if (this.exercise === 'push' && gapMs > 600) {
+      this.phase = 'up';
+      this.downStartTs = 0;
+      this.cycleStartTs = 0;
+      this.bottomBelowMs = 0;
+      this.formOkAtBottom = false;
+      this.needTop = true;
+      this.smoothMap = {};
+      this.smoothA = null;
+    }
     this.lastFrameTs = nowMs;
     const out = {
       reps: this.reps, bestSet: this.bestSet, curSet: this.curSet, phase: this.phase, ready: this.ready,
@@ -286,6 +329,8 @@ export class RepEngine {
         this.depthPct = 0;
         this.formOkAtBottom = false;
         this.bottomBelowMs = 0;
+        this.cycleStartTs = 0;
+        this.needTop = true;
       }
       this.hintKey = 'body_not_found';
       out.formOk = false; out.formIssue = 'frame';
@@ -303,14 +348,21 @@ export class RepEngine {
     const rawElbow = this._pushSignal(lm, w);
     if (!Number.isFinite(rawElbow)) {
       const dropped = this._noteMissing(nowMs, cfg);
+      if (dropped) {
+        this.phase = 'up';
+        this.formOkAtBottom = false;
+        this.bottomBelowMs = 0;
+        this.cycleStartTs = 0;
+        this.needTop = true;
+      }
       out.formIssue = dropped ? 'frame' : null;
-      out.formOk = dropped;
+      out.formOk = false;
       this.hintKey = 'push_show_upper';
       return syncOut();
     }
     this._touchPresent();
     const view = this._detectPushView(lm, w, dtMs);
-    const a = this._smooth('pushElbow', rawElbow, 0.55);
+    const a = this._smoothPushElbow(rawElbow, nowMs, dtMs);
     out.angle = a; out.side = this.side;
 
     // Body elevation relative to floor (works for side and front/axial orientation alike)
@@ -318,11 +370,13 @@ export class RepEngine {
     if (Number.isFinite(bodyTilt) && bodyTilt > cfg.maxBodyTiltDeg) {
       this.uprightMs += dtMs;
       if (this.uprightMs > cfg.uprightDisarmMs) {
-        this.ready = false; this.readyFrames = 0;
+        this.ready = false; this.readyFrames = 0; this.readyMs = 0;
       }
       this.phase = 'up';
       this.formOkAtBottom = false;
       this.bottomBelowMs = 0;
+      this.cycleStartTs = 0;
+      this.needTop = true;
       this.legIssueMs += dtMs;
       out.formIssue = 'body_vertical'; out.formOk = false;
       this.hintKey = 'lie_plank';
@@ -411,101 +465,133 @@ export class RepEngine {
 
     if (blockIssue) {
       this.legIssueMs += dtMs;
-      if (this.legIssueMs >= 110) this.formOkAtBottom = false;
+      if (this.legIssueMs >= cfg.legFormTaintMs) this.formOkAtBottom = false;
       if (this.legIssueMs >= cfg.legDisarmMs) {
         this.ready = false;
         this.readyFrames = 0;
+        this.readyMs = 0;
       }
     } else {
       this.legIssueMs = 0;
     }
 
+    const holdActive = nowMs < this.hintHoldUntilTs;
     const downEnter = Math.max(cfg.downMinAngle, Math.min(cfg.downMaxAngle, this.topRef - cfg.downDropFromTop));
-    const upExit = Math.max(downEnter + 26, this.topRef - cfg.exitFromTop);
+    const upExit = Math.max(downEnter + 30, Math.min(downEnter + 34, this.topRef - cfg.exitFromTop));
     const span = Math.max(1, this.topRef - downEnter);
 
     if (!this.ready) {
       this.phase = 'up';
+      this.cycleStartTs = 0;
       this.depthPct = 0; out.depthPct = 0;
       if (blockIssue) {
         this.readyFrames = 0;
+        this.readyMs = 0;
         this.formOkAtBottom = false;
         this.hintKey = blockHint;
         out.formIssue = blockIssue; out.formOk = false;
         return syncOut();
       }
-      this.formOkAtBottom = true;
       if (a >= cfg.upAngle) {
         this.topRef = Math.max(cfg.topRefMin, this.topRef * 0.5 + a * 0.5, a * 0.98);
         this.readyFrames++;
-        if (this.readyFrames >= 4) {
+        this.readyMs += dtMs;
+        if (this.readyMs >= cfg.readyMinMs) {
           this.ready = true;
           this.phase = 'up';
+          this.formOkAtBottom = true;
+          this.needTop = false;
           this.minSeenAngle = a;
           this.hintKey = 'ready';
+          this.hintHoldUntilTs = nowMs + 800;
           out.formIssue = null; out.formOk = true;
           return syncOut();
         }
       } else {
         this.readyFrames = 0;
+        this.readyMs = 0;
       }
-      this.hintKey = a < cfg.upAngle ? 'extend_top' : 'hold_still';
+      this.formOkAtBottom = !blockIssue;
+      if (!holdActive) this.hintKey = a < cfg.upAngle ? 'extend_top' : 'hold_still';
       out.formOk = true;
       return syncOut();
     }
 
-    this.hintKey = 'hold_still';
     if (this.phase === 'up') {
-      this.formOkAtBottom = !blockIssue;
-      if (blockIssue) {
-        this.hintKey = blockHint;
-        out.formIssue = blockIssue; out.formOk = false;
-        out.phase = 'up';
-        return syncOut();
-      }
-      if (a > this.topRef) this.topRef = this.topRef * 0.65 + a * 0.35;
-      else this.topRef = Math.max(cfg.topRefMin, this.topRef * 0.996 + a * 0.004);
+      if (a > this.topRef) this.topRef = this.topRef + (a - this.topRef) * (1 - Math.exp(-dtMs / 140));
+      else if (a >= cfg.upAngle - 4) this.topRef = Math.max(cfg.topRefMin, this.topRef + (a - this.topRef) * (1 - Math.exp(-dtMs / 1200)));
       const newDownEnter = Math.max(cfg.downMinAngle, Math.min(cfg.downMaxAngle, this.topRef - cfg.downDropFromTop));
+      const curUpExit = Math.max(newDownEnter + 30, Math.min(newDownEnter + 34, this.topRef - cfg.exitFromTop));
+      if (a >= curUpExit && !blockIssue) {
+        this.needTop = false;
+        this.cycleStartTs = 0;
+        this.formOkAtBottom = true;
+        this.bottomFaultHint = null;
+      } else if (a < curUpExit && !this.cycleStartTs) {
+        this.cycleStartTs = nowMs - dtMs;
+      }
       this.depthPct = Math.round(Math.max(0, Math.min(100, ((this.topRef - a) / Math.max(1, this.topRef - newDownEnter)) * 100)));
-      if (a <= newDownEnter && bodyTiltOkForCount(bodyTilt, cfg)) {
+      if (a <= newDownEnter && !this.needTop && bodyTiltOkForCount(bodyTilt, cfg)) {
         this.phase = 'down';
         this.downStartTs = nowMs;
+        if (!this.cycleStartTs) this.cycleStartTs = nowMs - dtMs;
+        this.downEnterTarget = newDownEnter;
+        this.upExitTarget = curUpExit;
         this.minSeenAngle = a;
-        this.bottomBelowMs = dtMs;
+        this.bottomBelowMs = a <= newDownEnter + 4 ? dtMs : 0;
+        if (this.legIssueMs >= cfg.legFormTaintMs || !bodyTiltOkForCount(bodyTilt, cfg)) {
+          this.formOkAtBottom = false;
+          if (!this.bottomFaultHint) this.bottomFaultHint = blockHint || 'lie_plank';
+        }
+        this.hintHoldUntilTs = 0;
         this.hintKey = 'push_up_now';
-      } else {
-        this.hintKey = a < newDownEnter + 26 ? 'lower_more' : 'down';
-        if (a < newDownEnter + 14) this.hintKey = 'push_halfway';
+      } else if (!holdActive) {
+        this.hintKey = blockIssue ? blockHint : (a < newDownEnter + 26 ? 'lower_more' : 'down');
+        if (!blockIssue && a < newDownEnter + 14) this.hintKey = 'push_halfway';
+      } else if (blockIssue) {
+        this.hintKey = blockHint;
       }
+      out.formIssue = blockIssue || null;
+      out.formOk = !out.formIssue;
       out.phase = this.phase;
       out.depthPct = this.phase === 'down' ? 100 : this.depthPct;
       return syncOut();
     }
 
     // phase === 'down'
-    const legFormOk = !blockIssue;
+    const downEnterCur = this.downEnterTarget || downEnter;
+    const upExitCur = this.upExitTarget || upExit;
     this.minSeenAngle = Math.min(this.minSeenAngle, a);
-    this.bottomBelowMs = (this.bottomBelowMs || 0) + (a <= downEnter + 4 ? dtMs : 0);
-    if (!legFormOk || !bodyTiltOkForCount(bodyTilt, cfg)) this.formOkAtBottom = false;
+    this.bottomBelowMs = (this.bottomBelowMs || 0) + (a <= downEnterCur + 4 ? dtMs : 0);
+    if (this.legIssueMs >= cfg.legFormTaintMs || !bodyTiltOkForCount(bodyTilt, cfg)) {
+      this.formOkAtBottom = false;
+      if (!this.bottomFaultHint) this.bottomFaultHint = blockHint || 'lie_plank';
+    }
     this.depthPct = Math.round(Math.max(0, Math.min(100, ((this.topRef - a) / span) * 100)));
     out.depthPct = this.depthPct;
-    if (a >= upExit) {
-      const durOk = (nowMs - this.downStartTs) >= cfg.minDownPhaseMs && (this.bottomBelowMs || 0) >= 70;
-      const formOk = this.formOkAtBottom && legFormOk && bodyTiltOkForCount(bodyTilt, cfg);
-      const valid = durOk && this.minSeenAngle <= downEnter && formOk;
+    if (a >= upExitCur) {
+      const durOk = (nowMs - (this.cycleStartTs || this.downStartTs)) >= cfg.minDownPhaseMs
+        && (this.bottomBelowMs || 0) >= cfg.minBottomBelowMs;
+      const formOk = this.formOkAtBottom;
+      const valid = durOk && this.minSeenAngle <= downEnterCur && formOk;
       if (valid) {
         this._emit({}, nowMs, out, cfg);
         this.hintKey = out.repEvent ? 'counted' : 'too_fast';
       } else {
         this.rejectedCycles += 1;
-        this.hintKey = blockHint && !out.repEvent ? blockHint : (!durOk ? 'too_fast' : (!formOk && hipIssue ? hipIssue : 'lower_more'));
+        this.hintKey = !formOk
+          ? (this.bottomFaultHint || (blockIssue ? blockHint : hipIssue || 'lower_more'))
+          : (this.minSeenAngle > downEnterCur ? 'lower_more' : (!durOk ? 'slow_bottom' : 'lower_more'));
       }
+      this.hintHoldUntilTs = nowMs + 800;
       this.phase = 'up';
       this.bottomBelowMs = 0;
-      this.formOkAtBottom = true;
+      this.cycleStartTs = 0;
+      this.formOkAtBottom = !blockIssue;
+      this.bottomFaultHint = null;
       this.minSeenAngle = a;
     } else {
-      this.hintKey = blockIssue ? blockHint : (a <= downEnter ? 'push_up_now' : 'push_halfway');
+      if (!holdActive || blockIssue) this.hintKey = blockIssue ? blockHint : (a <= downEnterCur ? 'push_up_now' : 'push_halfway');
     }
     out.formIssue = blockIssue || null;
     out.formOk = !out.formIssue;

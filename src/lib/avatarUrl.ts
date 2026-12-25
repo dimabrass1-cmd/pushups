@@ -1,3 +1,5 @@
+import { BOT_PERSONAS } from './botPersonas.ts';
+
 export const EXPECTED_SUPABASE_HOST = 'jgvzqstclivxjbwjuftp.supabase.co';
 
 export function sanitizePeerAvatarUrl(value: unknown): string | null {
@@ -32,7 +34,10 @@ export function resolveAvatarSrc(avatarKey: unknown, avatarUrl: unknown): string
   return presetAvatarPath(avatarKey) || sanitizePeerAvatarUrl(avatarUrl);
 }
 
+const BOT_AVATAR_SRCS = new Set<string>(Object.values(BOT_PERSONAS).map((p) => p.avatarSrc));
+
 export function allowedAvatarImgSrc(src: unknown): string | null {
   if (isPresetAvatarSrc(src)) return src as string;
+  if (typeof src === 'string' && BOT_AVATAR_SRCS.has(src)) return src;
   return sanitizePeerAvatarUrl(src);
 }

@@ -6,6 +6,7 @@ import { useI18n } from '../lib/i18n';
 import type { ChallengeInfo } from '../lib/types';
 import { copyText, haptic, shareUrl } from '../lib/telegram';
 import { DuelShopModal } from '../components/DuelShopModal';
+import { BOT_PERSONAS, botPersonaNameKey, isBotPersonaId } from '../lib/botPersonas';
 
 type ExKey = 'push' | 'squat' | 'situp';
 type TabKey = 'duels' | 'challenges';
@@ -250,6 +251,10 @@ export function DuelPage({ go }: { go: (to: string) => void }) {
         : { label: tr('common.draw'), cls: 'chip chip-blue' };
     const myS = h.myScore ?? h.my_score ?? 0;
     const opS = h.oppScore ?? h.opp_score ?? 0;
+    const rawBotPersona: unknown = h.botPersona;
+    const botNameKey = h.isBot ? botPersonaNameKey(rawBotPersona) : null;
+    const botDisplayName = botNameKey ? tr(botNameKey) : tr('tickets.botName');
+    const botAvatarSrc = h.isBot && isBotPersonaId(rawBotPersona) ? BOT_PERSONAS[rawBotPersona].avatarSrc : null;
     return (
       <div
         key={h.id || i}
@@ -261,7 +266,10 @@ export function DuelPage({ go }: { go: (to: string) => void }) {
       >
         <div className="col" style={{ minWidth: 0, flex: 1 }}>
           <div className="bold small" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            vs {h.isBot ? tr('tickets.botName') : (h.opponentName || tr('auto.duel.opponentCapital', undefined, 'Соперник'))}
+            {botAvatarSrc ? (
+              <img src={botAvatarSrc} alt="" style={{ width: 20, height: 20, borderRadius: '50%', objectFit: 'cover', verticalAlign: 'middle', marginRight: 5 }} />
+            ) : null}
+            vs {h.isBot ? botDisplayName : (h.opponentName || tr('auto.duel.opponentCapital', undefined, 'Соперник'))}
             {h.isBot ? <span className="chip" style={{ marginLeft: 6, fontSize: 10, padding: '1px 6px', verticalAlign: 'middle' }}>{tr('tickets.botBadge')}</span> : null}
           </div>
           <div className="muted small" style={{ fontSize: 11 }}>
