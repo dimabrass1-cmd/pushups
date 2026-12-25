@@ -30,6 +30,7 @@
 ## Anti-Cheat & Pose Invariants
 - Pushup side-view mode is intentional: `pushView = 'side'` and `setViewMode('side')` in `src/pages/TrainPage.tsx`.
 - Do NOT change exercise recognition thresholds or view modes without an explicit user request.
+- Squat depth is gated by absolute bottom knee interior angle `maxKneeBottomDeg: 105` (~90° parallel squat + sensor allowance), NOT by relative `kneeRef - depthDropDeg` alone (relative 38° drop allowed ~130° quarter-squats). Hip-only fallback (ankles out of frame) requires `maxHipBottomDeg: 110` plus hip drop.
 - ELO is per exercise: `pb_apply_duel_player` uses `p_ex` (push/squat/situp ratings are separate).
 - Bot duel scores are computed server-side from `bot_schedule` — never trust client-supplied bot results.
 - Bot personas (`chloe`, `david`, `moisha`) are chosen randomly on the server per new bot session and persisted in `duel_sessions.bot_persona` (reused `sessionId` never re-rolls); persona pace is baked into `bot_schedule` via `pb_bot_persona_schedule` (keep multipliers so an average athlete can win, and keep `>=10` reps and `>=900` ms gaps). Persona names are localized in all 8 locales (`bot.name.*`), avatars live at `public/img/bots/*.jpg` and are allowlisted in `allowedAvatarImgSrc` (never import them into TS or widen `sanitizePeerAvatarUrl`).

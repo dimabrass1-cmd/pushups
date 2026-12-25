@@ -36,7 +36,8 @@ export const DEFAULT_CFG = {
     upKnee: 148,
     enterDropDeg: 34,      // enter 'down' when knee drops this far below standing reference
     exitRiseDeg: 18,       // leave 'down' when knee returns within this margin of standing reference
-    depthDropDeg: 38,      // rep credited only if knee dropped at least this far below standing ref
+    maxKneeBottomDeg: 105, // rep credited only when bottom knee interior angle reaches <= 105 deg (~90 deg parallel squat + allowance)
+    maxHipBottomDeg: 110,  // hip-only fallback (knee angle unavailable): hip interior angle must reach <= 110 deg with real hip drop
     minDropRatio: 0.15,    // hip vertical drop relative to torso length in frame
     minDownPhaseMs: 240,
     minRepIntervalMs: 540,
@@ -714,20 +715,20 @@ export class RepEngine {
         ? kneeNow >= kneeRef - cfg.exitRiseDeg
         : ((Number.isFinite(hipSm) && hipSm >= hipRef - cfg.exitRiseDeg - 2 && dropNow <= 0.2) || dropNow <= 0.06);
       if (exited) {
-        const kneeDepthOk = Number.isFinite(this.minSeenAngle) && this.minSeenAngle < 179
-          ? this.minSeenAngle <= kneeRef - cfg.depthDropDeg
+        const kneeSeen = Number.isFinite(this.minSeenAngle) && this.minSeenAngle < 179;
+        const kneeDepthOk = kneeSeen
+          ? this.minSeenAngle <= cfg.maxKneeBottomDeg
+          : (this.minHipAngleSeen <= cfg.maxHipBottomDeg && this.maxDropSeen >= cfg.minDropRatio * 1.5);
+        const dropOk = kneeSeen
+          ? (this.maxDropSeen >= cfg.minDropRatio * 0.75 || this.minSeenAngle <= kneeRef - 40)
           : true;
-        const hipDepthOk = (this.minSeenAngle < 179)
-          ? true
-          : (this.minHipAngleSeen <= hipRef - cfg.depthDropDeg || this.maxDropSeen >= cfg.minDropRatio * 1.8);
-        const dropOk = this.maxDropSeen >= cfg.minDropRatio * 0.75 || (kneeDepthOk && this.minSeenAngle <= kneeRef - cfg.depthDropDeg - 25);
         const durOk = (nowMs - this.downStartTs) >= cfg.minDownPhaseMs;
-        if (kneeDepthOk && hipDepthOk && dropOk && durOk) {
+        if (kneeDepthOk && dropOk && durOk) {
           this._emit({}, nowMs, out, cfg);
           this.hintKey = out.repEvent ? 'counted' : 'too_fast';
         } else {
           this.rejectedCycles += 1;
-          this.hintKey = !durOk ? 'too_fast' : (!kneeDepthOk ? 'squat_deeper' : 'squat_drop_more');
+          this.hintKey = (!kneeDepthOk || !dropOk) ? 'squat_deeper' : (!durOk ? 'too_fast' : 'squat_drop_more');
         }
         this.phase = 'up';
         this.minSeenAngle = 180;
