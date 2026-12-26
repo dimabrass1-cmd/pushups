@@ -536,6 +536,7 @@ export const es = {
   "auto.train.exFixedByChallenge": "El ejercicio está fijado por el reto.",
   "auto.train.findNewOpponent": "Buscar otro rival",
   "auto.train.friendFallback": "amigo",
+  "auto.train.forfeitReportNote": "El rival no envió su informe — el resultado se registró según el tuyo (marcador sin cambios)",
   "auto.train.getReadyCountdown": "Prepárate… el conteo empieza tras la señal",
   "auto.train.goalAutoCount": "Pepino cuenta las repeticiones de tu meta del día",
   "auto.train.goalsCalibratedOk": "¡Listo! Metas ajustadas para ti ✓",

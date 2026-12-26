@@ -534,6 +534,7 @@ export const ru = {
   "auto.train.exFixedByChallenge": "Упражнение зафиксировано вызовом.",
   "auto.train.findNewOpponent": "Найти нового соперника",
   "auto.train.friendFallback": "друга",
+  "auto.train.forfeitReportNote": "Соперник не передал свой отчёт — итог засчитан по твоему отчёту (счёт не изменён)",
   "auto.train.getReadyCountdown": "Приготовься… счёт пойдёт после сигнала",
   "auto.train.goalAutoCount": "Огурчик посчитает повторения для цели дня",
   "auto.train.goalsCalibratedOk": "Готово! Цели подстроены под тебя ✓",

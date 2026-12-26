@@ -34,7 +34,7 @@ import { DuelShopModal } from '../components/DuelShopModal';
 import {
   EXERCISES, EMOS, INITIAL_HUD, MILESTONES, RANKED_BOT_FALLBACK_SEC,
   duelLikeForCanvas, exerciseEngineMismatch, genUuid, getMyElo, isExercise, isMode,
-  normalizeRoom, randomRoomCode, readStoredBotStartAttempt, sanitizeRoomKey, writeStoredBotStartAttempt,
+  mergeDuelServerResult, normalizeRoom, randomRoomCode, readStoredBotStartAttempt, sanitizeRoomKey, writeStoredBotStartAttempt,
 } from '../game/trainUtils';
 import type {
   CamStatus, DuelResultState, ExerciseKey, FlyingEmoji, HudState, Mode, RoundPhase, SetSummary,
@@ -204,6 +204,9 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
   const lastEmoSentRef = useRef(0);
   const lastEmoShownRef = useRef(0);
   const lastNetSentRef = useRef(0);
+  const oppProfileKnownRef = useRef(false);
+  const lastHiSentAtRef = useRef(0);
+  const sendHiRef = useRef<() => void>(() => {});
 
   const roundPhaseRef = useRef<RoundPhase>('idle');
   const roundStartPerfRef = useRef(0);
@@ -813,6 +816,20 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     setStatusText(trRef.current('auto.train.oppFoundReady', undefined, 'Соперник найден! Приготовься к раунду'));
   }, [clearSearchClock]);
 
+  sendHiRef.current = () => {
+    if (Date.now() - lastHiSentAtRef.current < 350) return;
+    lastHiSentAtRef.current = Date.now();
+    sendPeer({
+      t: 'hi',
+      name: profileRef.current?.displayName || tgUserName() || trRef.current('auto.train.athleteDefault', undefined, 'Спортсмен'),
+      r: myEloRef.current,
+      pid: profileRef.current?.id || null,
+      room: roomKeyRef.current || sanitizeRoomKey(connRef.current?.peer || roomCode),
+      av: resolveAvatarPhotoUrl(profileRef.current?.avatarUrl, profileRef.current?.customAvatarUrl),
+      avk: profileRef.current?.avatarKey || null,
+    });
+  };
+
   // PeerJS connection wiring shared by room duels and ranked matchmaking
   const setupConn = useCallback((conn: DataConnection, roomKeyHint?: string) => {
     if (connRef.current && connRef.current !== conn) {
@@ -820,10 +837,14 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     }
     connRef.current = conn;
     if (roomKeyHint) roomKeyRef.current = sanitizeRoomKey(roomKeyHint);
+    oppProfileKnownRef.current = false;
+    lastHiSentAtRef.current = 0;
     setOppReps(0);
     oppRepsRef.current = 0;
     oppFinishedRef.current = false;
+    setOppName('');
     setOppAvatar(null);
+    setOppElo(null);
     setOppReady(false);
     setMyReady(false);
     setDuelResult(null);
@@ -844,15 +865,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       setOppConnected(true);
       if (modeRef.current === 'ranked') spawnFoundBanner();
       oppPidRef.current = null;
-      sendPeer({
-        t: 'hi',
-        name: profileRef.current?.displayName || tgUserName() || trRef.current('auto.train.athleteDefault', undefined, 'Спортсмен'),
-        r: myEloRef.current,
-        pid: profileRef.current?.id || null,
-        room: rk,
-        av: resolveAvatarPhotoUrl(profileRef.current?.avatarUrl, profileRef.current?.customAvatarUrl),
-        avk: profileRef.current?.avatarKey || null,
-      });
+      sendHiRef.current();
       sendPeer({ t: 'n', n: myRepsRef.current });
 
       if (modeRef.current === 'ranked') {
@@ -1578,32 +1591,14 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       surrender: isLocalSurrender,
       settleTimeout: opts?.reason === 'disconnect',
     };
-    const mergeServerScores = (prev: DuelResultState, r: any, confirmed: boolean): DuelResultState => {
-      const srvMy = typeof r?.myScore === 'number' && Number.isFinite(r.myScore) ? Math.max(0, Math.round(r.myScore)) : prev.myScore;
-      const rawOpp = r?.oppScore ?? r?.botScore;
-      const srvOpp = typeof rawOpp === 'number' && Number.isFinite(rawOpp) ? Math.max(0, Math.round(rawOpp)) : prev.oppScore;
-      const nextOutcome = isLocalSurrender
-        ? 'lose'
-        : r?.myResult === 'win' || r?.myResult === 'lose' || r?.myResult === 'draw'
-          ? r.myResult
-          : srvMy > srvOpp ? 'win' : srvMy < srvOpp ? 'lose' : 'draw';
-      const nextTitle = isLocalSurrender
-        ? prev.title
-        : nextOutcome === 'win'
-          ? tr('auto.train.winTitleEmoji', undefined, 'Победа! 💪')
-          : nextOutcome === 'lose' ? tr('common.lose') : tr('auto.train.drawTitleBang', undefined, 'Ничья!');
-      return {
-        ...prev,
-        myScore: srvMy, oppScore: srvOpp, outcome: nextOutcome, title: nextTitle,
-        ...(confirmed ? {
-          confirmed: true, eloPending: false, eloFailed: false,
-          delta: Number(r.delta) || 0,
-          newElo: Number(r.newElo) || undefined,
-          ticketsLeft: typeof r.duelTickets === 'number' ? r.duelTickets : prev.ticketsLeft,
-          ticketsDelta: typeof r.ticketsDelta === 'number' ? r.ticketsDelta : prev.ticketsDelta,
-        } : {}),
-      };
-    };
+    const mergeServerScores = (prev: DuelResultState, r: any, confirmed: boolean): DuelResultState =>
+      mergeDuelServerResult(prev, r, {
+        confirmed,
+        localSurrender: isLocalSurrender,
+        timeoutReason: opts?.reason === 'disconnect',
+        qualityPct: quality,
+        tr,
+      });
     const applyServer = (r: any) => {
       if (!isCurrentRound() || duelSettledRef.current) return true;
       if (r?.applied === true) {
@@ -1801,6 +1796,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
     const e = raw as Record<string, any>;
     switch (e.t) {
       case 'hi': {
+        oppProfileKnownRef.current = true;
         setOppName(String(e.name || '').slice(0, 24));
         setOppAvatar(resolveAvatarSrc(e.avk, e.av));
         if (Number.isFinite(e.r)) setOppElo(Math.max(0, Math.min(4000, e.r | 0)));
@@ -1811,9 +1807,11 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             ? tr('auto.train.oppReadyToStart', undefined, 'Соперник готов — можно стартовать!')
             : tr('auto.train.oppOnlinePressStart', undefined, 'Соперник на связи! Нажми «Старт раунда»'));
         }
+        if (Date.now() - lastHiSentAtRef.current > 2000) sendHiRef.current();
         break;
       }
       case 'n': {
+        if (!oppProfileKnownRef.current && Date.now() - lastHiSentAtRef.current > 1500) sendHiRef.current();
         if (roundFinalizedRef.current || (roundPhaseRef.current !== 'active' && roundPhaseRef.current !== 'countdown')) break;
         const boundMid = duelMatchIdRef.current;
         if (!matchesDuelMid(e.mid, boundMid, boundMid !== null)) break;
@@ -1830,6 +1828,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         break;
       }
       case 'ready': {
+        if (!oppProfileKnownRef.current && Date.now() - lastHiSentAtRef.current > 1000) sendHiRef.current();
         setOppReady(true);
         break;
       }
@@ -2266,13 +2265,15 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       setIsHostInRound(true);
       roomKeyRef.current = sanitizeRoomKey(hp.id || hostId);
 
-      const incBox: { current: DataConnection | null } = { current: null };
+      const incBox: { current: DataConnection | null; wired: boolean } = { current: null, wired: false };
       const onIncoming = (c: DataConnection) => {
         if (incBox.current || cancelled()) {
           c.on('open', () => { try { c.close(); } catch { /* ignore */ } });
           return;
         }
         incBox.current = c;
+        incBox.wired = true;
+        setupConnRef.current(c, roomKeyRef.current);
         const drop = () => { if (incBox.current === c) incBox.current = null; };
         c.on('close', drop);
         c.on('error', drop);
@@ -2294,7 +2295,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
       if (incBox.current && incBox.current.open) {
         found = true;
         tempPeerRef.current = null;
-        setupConnRef.current(incBox.current, roomKeyRef.current);
+        if (!incBox.wired) setupConnRef.current(incBox.current, roomKeyRef.current);
         break;
       }
       try { hp.destroy(); } catch { /* ignore */ }

@@ -46,6 +46,9 @@ export function DuelResultModal({
       <Mascot size={150} mood={duelResult.outcome === 'win' ? 'hype' : duelResult.outcome === 'lose' ? 'sad' : 'happy'} line={duelResult.title} />
       <h2 className="h1 mt12" style={{ color: duelResult.outcome === 'win' ? '#4ade80' : duelResult.outcome === 'lose' ? '#fca5a5' : '#fcd34d' }}>{duelResult.title}</h2>
       <div className="small muted mt8">{duelResult.subtitle}</div>
+      {duelResult.forfeit && (
+        <div className="small muted mt8" dir="auto" style={{ lineHeight: 1.4, color: '#93c5fd' }}>{tr('auto.train.forfeitReportNote', undefined, 'Соперник не передал свой отчёт — итог засчитан по твоему отчёту (счёт не изменён)')}</div>
+      )}
 
       {duelResult.confirmed && profile?.streakToday && (
         <div

@@ -45,6 +45,7 @@ export interface DuelResultState {
   ticketsLeft?: number;
   ticketsDelta?: number;
   dailyFree?: boolean;
+  forfeit?: boolean;
 }
 
 export interface FlyingEmoji {
@@ -136,4 +137,49 @@ export function exerciseEngineMismatch(engine: { exercise?: string } | null | un
 
 export function duelLikeForCanvas(m: Mode): boolean {
   return m === 'duel' || m === 'ranked';
+}
+
+export function mergeDuelServerResult(
+  prev: DuelResultState,
+  r: any,
+  opts: {
+    confirmed: boolean;
+    localSurrender?: boolean;
+    timeoutReason?: boolean;
+    qualityPct?: number;
+    tr?: (key: string, params?: Record<string, string | number>, defaultValue?: string) => string;
+  },
+): DuelResultState {
+  const t = opts.tr ?? ((_key: string, params?: Record<string, string | number>, defaultValue?: string) =>
+    String(defaultValue ?? _key).replace(/\{(\w+)\}/g, (m, k) => (params?.[k] !== undefined ? String(params[k]) : m)));
+  const srvMy = typeof r?.myScore === 'number' && Number.isFinite(r.myScore) ? Math.max(0, Math.round(r.myScore)) : prev.myScore;
+  const rawOpp = r?.oppScore ?? r?.botScore;
+  const srvOpp = typeof rawOpp === 'number' && Number.isFinite(rawOpp) ? Math.max(0, Math.round(rawOpp)) : prev.oppScore;
+  const nextOutcome = opts.localSurrender
+    ? 'lose'
+    : r?.myResult === 'win' || r?.myResult === 'lose' || r?.myResult === 'draw'
+      ? r.myResult
+      : srvMy > srvOpp ? 'win' : srvMy < srvOpp ? 'lose' : 'draw';
+  const nextTitle = opts.localSurrender
+    ? prev.title
+    : nextOutcome === 'win'
+      ? t('auto.train.winTitleEmoji', undefined, 'Победа! 💪')
+      : nextOutcome === 'lose' ? t('common.lose', undefined, 'Поражение') : t('auto.train.drawTitleBang', undefined, 'Ничья!');
+  let subtitle = prev.subtitle;
+  if (!opts.localSurrender && (srvMy !== prev.myScore || srvOpp !== prev.oppScore)) {
+    const base = t('auto.train.duelScore60s', { a: srvMy, b: srvOpp }, '{a} : {b} за 60 секунд');
+    subtitle = t('auto.train.techPctSuffix', { sub: base, q: opts.qualityPct ?? 100 }, '{sub} · техника {q}%');
+  }
+  return {
+    ...prev,
+    myScore: srvMy, oppScore: srvOpp, outcome: nextOutcome, title: nextTitle, subtitle,
+    forfeit: prev.forfeit || r?.forfeit === true,
+    ...(opts.confirmed ? {
+      confirmed: true, eloPending: false, eloFailed: false,
+      delta: Number(r.delta) || 0,
+      newElo: Number(r.newElo) || undefined,
+      ticketsLeft: typeof r.duelTickets === 'number' ? r.duelTickets : prev.ticketsLeft,
+      ticketsDelta: typeof r.ticketsDelta === 'number' ? r.ticketsDelta : prev.ticketsDelta,
+    } : {}),
+  };
 }

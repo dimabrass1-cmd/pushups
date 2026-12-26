@@ -40,7 +40,7 @@ async function createMigratedDb(files) {
 }
 
 before(async () => {
-  assert.equal(allFiles.at(-1), '202612240015_home_screen_guide.sql');
+  assert.equal(allFiles.at(-1), '202612240016_pvp_timeout_scores.sql');
   db = await createMigratedDb(allFiles);
 });
 

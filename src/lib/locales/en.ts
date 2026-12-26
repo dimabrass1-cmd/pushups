@@ -536,6 +536,7 @@ export const en = {
   "auto.train.exFixedByChallenge": "The exercise is fixed by this challenge.",
   "auto.train.findNewOpponent": "Find a new opponent",
   "auto.train.friendFallback": "friend",
+  "auto.train.forfeitReportNote": "Your opponent didn’t submit their report — the result was settled from yours (score unchanged)",
   "auto.train.getReadyCountdown": "Get ready… counting starts after the signal",
   "auto.train.goalAutoCount": "Pickle will count reps for your daily goal",
   "auto.train.goalsCalibratedOk": "Done! Goals tailored to you ✓",

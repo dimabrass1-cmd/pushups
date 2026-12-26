@@ -536,6 +536,7 @@ export const ko = {
   "auto.train.exFixedByChallenge": "챌린지 때문에 종목이 고정돼 있어요.",
   "auto.train.findNewOpponent": "새 상대 찾기",
   "auto.train.friendFallback": "친구",
+  "auto.train.forfeitReportNote": "상대가 결과를 제출하지 않아 당신의 보고 내용으로 결과가 확정됐어요 (점수 변동 없음)",
   "auto.train.getReadyCountdown": "준비하세요… 신호가 나면 카운트가 시작돼요",
   "auto.train.goalAutoCount": "오이돌이가 오늘 목표를 위한 횟수를 세어줄게요",
   "auto.train.goalsCalibratedOk": "완료! 목표를 나에게 맞췄어요 ✓",

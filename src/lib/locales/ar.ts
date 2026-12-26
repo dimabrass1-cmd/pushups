@@ -536,6 +536,7 @@ export const ar = {
   "auto.train.exFixedByChallenge": "التمرين محدد بموجب التحدي.",
   "auto.train.findNewOpponent": "البحث عن منافس جديد",
   "auto.train.friendFallback": "صديقك",
+  "auto.train.forfeitReportNote": "لم يرسل المنافس تقريره — تم اعتماد النتيجة بناءً على تقريرك (النقاط لم تتغير)",
   "auto.train.getReadyCountdown": "استعد… سيبدأ العد بعد الإشارة",
   "auto.train.goalAutoCount": "خيارو سيحسب التكرارات لهدف اليوم",
   "auto.train.goalsCalibratedOk": "تم! ضُبطت الأهداف على مقاسك ✓",

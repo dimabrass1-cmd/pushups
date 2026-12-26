@@ -536,6 +536,7 @@ export const ja = {
   "auto.train.exFixedByChallenge": "チャレンジで種目は固定されています。",
   "auto.train.findNewOpponent": "新しい相手を探す",
   "auto.train.friendFallback": "友達",
+  "auto.train.forfeitReportNote": "相手がレポートを送信しなかったため、あなたのレポートで結果が確定しました（スコアの変更なし）",
   "auto.train.getReadyCountdown": "準備して…合図の後にカウントが始まるよ",
   "auto.train.goalAutoCount": "キュウリくんが今日の目標のために回数を数えるよ",
   "auto.train.goalsCalibratedOk": "完了！君に合わせて目標を調整したよ ✓",

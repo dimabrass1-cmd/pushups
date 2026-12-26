@@ -152,7 +152,7 @@ before(async () => {
   await db.exec('CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS;');
   const dir = path.resolve('supabase/migrations');
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
-  assert.equal(files.at(-1), '202612240015_home_screen_guide.sql');
+  assert.equal(files.at(-1), '202612240016_pvp_timeout_scores.sql');
   for (const file of files) {
     await db.exec(fs.readFileSync(path.join(dir, file), 'utf8'));
   }
@@ -601,7 +601,7 @@ test('PvP scenario 1 and phantom-timeout guard: all-NULL stays active at 9m, ref
   assert.equal((await rows('SELECT count(*)::int AS n FROM public.matches WHERE room = $1', [`m_${m2.mid}`]))[0].n, 0);
 });
 
-test('PvP scenario 2: B reports 15:8, A closes; settle_timeout never backfills, cleanup finalizes forfeit to reporter B once', async () => {
+test('PvP scenario 2: B reports 15:8, A closes; settle_timeout never backfills, cleanup finalizes reported 15:8 for reporter B once', async () => {
   const closer = await newUser('s2cl', { tickets: 10, push: 1000 });
   const reporter = await newUser('s2rp', { tickets: 10, push: 1100 });
   const { mid } = await makeP2P(reporter, closer, true);
@@ -628,7 +628,7 @@ test('PvP scenario 2: B reports 15:8, A closes; settle_timeout never backfills, 
   assert.equal(mRow.status, 'finished');
   assert.equal(mRow.winner_id, reporter);
   assert.equal(Number(mRow.score1), 15);
-  assert.equal(Number(mRow.score2), 0);
+  assert.equal(Number(mRow.score2), 8);
   assert.equal(mRow.elo_applied, true);
   assert.equal(Number((await profile(reporter)).duel_tickets), 11);
   assert.equal(Number((await profile(closer)).duel_tickets), 9);
@@ -658,7 +658,7 @@ test('PvP scenarios 3 and 7: one reporter at 25h is deterministically settled by
   assert.equal(mRow.status, 'finished');
   assert.equal(mRow.winner_id, a);
   assert.equal(Number(mRow.score1), 15);
-  assert.equal(Number(mRow.score2), 0);
+  assert.equal(Number(mRow.score2), 8);
   assert.equal(Number((await profile(a)).duel_tickets), 11, 'A ticket settled to win (+2 from 9)');
   assert.equal(Number((await profile(b)).duel_tickets), 9, 'B ticket not refunded');
 

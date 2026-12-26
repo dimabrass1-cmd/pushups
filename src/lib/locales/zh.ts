@@ -536,6 +536,7 @@ export const zh = {
   "auto.train.exFixedByChallenge": "本次挑战已指定动作。",
   "auto.train.findNewOpponent": "寻找新对手",
   "auto.train.friendFallback": "好友",
+  "auto.train.forfeitReportNote": "对手未提交成绩报告——已根据你的报告结算结果（比分不变）",
   "auto.train.getReadyCountdown": "准备好……信号响起后开始计数",
   "auto.train.goalAutoCount": "小黄瓜会为每日目标计数",
   "auto.train.goalsCalibratedOk": "完成！目标已为你调整 ✓",
