@@ -111,11 +111,11 @@ test('sanitizeRelayMessage validates mid, start ex, hi fields, and emo values', 
     t: 'hi', _rid: 'abcd:1', name: 'N'.repeat(40), r: 9999, pid: 'p'.repeat(80), room: 'Bad Room!', av: 'http://x.test/a.png', isAdmin: true,
   });
   assert.deepEqual(hi, {
-    t: 'hi', _rid: 'abcd:1', name: 'N'.repeat(32), r: 4000, pid: 'p'.repeat(64), av: null,
+    t: 'hi', _rid: 'abcd:1', name: 'N'.repeat(32), r: 4000, pid: 'p'.repeat(64), av: null, avk: null,
   });
   const hi2 = sanitizeRelayMessage({ t: 'hi', _rid: 'abcd:1', r: -5.4, room: 'ok_room-1', av: 'https://x.test/a.png' });
   assert.deepEqual(hi2, {
-    t: 'hi', _rid: 'abcd:1', name: '', r: 0, pid: null, room: 'ok_room-1', av: 'https://x.test/a.png',
+    t: 'hi', _rid: 'abcd:1', name: '', r: 0, pid: null, room: 'ok_room-1', av: 'https://x.test/a.png', avk: null,
   });
   const hi3 = sanitizeRelayMessage({ t: 'hi', _rid: 'abcd:1', r: NaN, av: 'https://x.test/' + 'a'.repeat(300) });
   assert.equal('r' in hi3, false);

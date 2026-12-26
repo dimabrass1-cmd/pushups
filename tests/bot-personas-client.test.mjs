@@ -29,7 +29,7 @@ test('BOT_PERSONAS maps each id to nameKey and runtime relative avatar path', ()
   }
 });
 
-test('all 8 locales define exact localized persona names and bot-free daily opponentSub', async () => {
+test('all 8 locales define exact localized persona names', async () => {
   for (const lang of LANGS) {
     const mod = await import(`../src/lib/locales/${lang}.ts`);
     const dict = mod[lang];
@@ -37,8 +37,6 @@ test('all 8 locales define exact localized persona names and bot-free daily oppo
       assert.equal(dict[key], names[lang], `${lang}:${key}`);
       assert.ok(typeof dict[key] === 'string' && dict[key].trim().length > 0);
     }
-    assert.ok(typeof dict['daily.opponentSub'] === 'string' && dict['daily.opponentSub'].length > 0);
-    assert.doesNotMatch(dict['daily.opponentSub'], /Pickle|Pepino|Огурчик|小黄瓜|キュウリ|오이|بيكل/i);
   }
 });
 

@@ -60,6 +60,9 @@ const allowDuelInvoice = createUidLimiter(10, 10 * 60 * 1000);
 const allowAnticheatLog = createUidLimiter(5, 60000);
 const allowDuelRefund = createUidLimiter(20, 60000);
 const AVATAR_PRESET_KEYS = new Set(['spark', 'flame', 'bolt', 'crown', 'shield', 'star', 'gem', 'wave', 'leaf', 'rocket', 'sun', 'moon']);
+const allowNicknameChange = createUidLimiter(15, 10 * 60 * 1000);
+const allowAvatarUpload = createUidLimiter(15, 10 * 60 * 1000);
+let avatarsBucketReady = false;
 
 function badRequest(error: string) {
   return Response.json({ ok: false, error }, { status: 400, headers: CORS });
@@ -101,7 +104,7 @@ function cleanErr(e: unknown): string {
     'bad match state', 'bad match', 'bad clientId', 'bad exercise', 'bad bestSet', 'bad input', 'rate_limited',
     'bad challenge exercise', 'bad challenge context',
     'match_already_started', 'session_already_used', 'workout_already_challenged', 'bot_session_expired_refund',
-    'bad avatar',
+    'bad custom avatar', 'bad avatar', 'bad nickname',
   ];
   for (const k of known) if (msg.includes(k)) return k;
   return 'server_error';
@@ -380,6 +383,104 @@ Deno.serve(async (req: Request) => {
         }
         return await sendRpc('pb_set_avatar', { p_user: uid, p_avatar_key: avatarKey });
       }
+      case 'set_nickname': {
+        if (typeof body.nickname !== 'string') return badRequest('bad nickname');
+        const clean = body.nickname.trim().replace(/\s+/gu, ' ');
+        const len = [...clean].length;
+        // eslint-disable-next-line no-control-regex
+        if (len < 1 || len > 24 || /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF<>]/u.test(clean)) {
+          return badRequest('bad nickname');
+        }
+        if (!allowNicknameChange(uid)) return Response.json({ ok: false, error: 'rate_limited' }, { status: 429, headers: CORS });
+        return await sendRpc('pb_set_nickname', { p_user: uid, p_nickname: clean });
+      }
+      case 'upload_avatar': {
+        const rawDataUrl = typeof body.dataUrl === 'string' ? body.dataUrl : '';
+        const match = rawDataUrl.length <= 750000
+          ? rawDataUrl.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/)
+          : null;
+        if (!match) return badRequest('bad avatar image');
+        let bytes: Uint8Array;
+        try {
+          const bin = atob(match[2]);
+          bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        } catch {
+          return badRequest('bad avatar image');
+        }
+        if (bytes.length < 64 || bytes.length > 524288) return badRequest('bad avatar image');
+        let ext = '';
+        let contentType = '';
+        if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
+          ext = 'jpg';
+          contentType = 'image/jpeg';
+        } else if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) {
+          ext = 'png';
+          contentType = 'image/png';
+        } else if (
+          bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+          bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+        ) {
+          ext = 'webp';
+          contentType = 'image/webp';
+        } else {
+          return badRequest('bad avatar image');
+        }
+        if (!allowAvatarUpload(uid)) return Response.json({ ok: false, error: 'rate_limited' }, { status: 429, headers: CORS });
+
+        if (!avatarsBucketReady) {
+          try {
+            const { error: bErr } = await db.storage.createBucket('avatars', {
+              public: true, fileSizeLimit: 524288, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
+            });
+            if (!bErr || /already exists|duplicate/i.test(String(bErr.message || ''))) avatarsBucketReady = true;
+          } catch {
+            // upload below will surface storage errors
+          }
+        }
+
+        const fileName = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
+        const objectPath = `${uid}/${fileName}`;
+        try {
+          if (!db.storage) throw new Error('no storage');
+          const { error: upErr } = await db.storage.from('avatars').upload(objectPath, new Blob([bytes], { type: contentType }), {
+            contentType, cacheControl: '31536000', upsert: false,
+          });
+          if (upErr) {
+            console.error('avatar upload storage failed', upErr.message || 'error');
+            return Response.json({ ok: false, error: 'avatar_upload_failed' }, { headers: CORS });
+          }
+        } catch (e) {
+          console.error('avatar upload storage failed', (e as { message?: string })?.message || 'error');
+          return Response.json({ ok: false, error: 'avatar_upload_failed' }, { headers: CORS });
+        }
+
+        const { data: pubData } = db.storage.from('avatars').getPublicUrl(objectPath);
+        const publicUrl = pubData?.publicUrl;
+        let urlOk = false;
+        if (typeof publicUrl === 'string' && publicUrl.length <= 300) {
+          try {
+            const u = new URL(publicUrl);
+            urlOk = u.protocol === 'https:' && u.hostname.endsWith('.supabase.co') &&
+              u.pathname.startsWith('/storage/v1/object/public/avatars/') && u.pathname.includes('/' + uid + '/');
+          } catch {
+            urlOk = false;
+          }
+        }
+        if (!urlOk) return Response.json({ ok: false, error: 'avatar_upload_failed' }, { headers: CORS });
+
+        const { data, error } = await db.rpc('pb_set_custom_avatar', { p_user: uid, p_url: publicUrl });
+        if (error) return Response.json({ ok: false, error: cleanErr(error) }, { headers: CORS });
+        try {
+          const { data: files } = await db.storage.from('avatars').list(uid, { limit: 50, sortBy: { column: 'name', order: 'asc' } });
+          const names = (files || []).map((f: { name?: unknown }) => f?.name).filter((n: unknown): n is string => typeof n === 'string').sort();
+          const stale = names.slice(0, Math.max(0, names.length - 3));
+          if (stale.length) await db.storage.from('avatars').remove(stale.map((n: string) => `${uid}/${n}`));
+        } catch {
+          // best-effort cleanup of old avatars
+        }
+        return Response.json(data ?? { ok: true }, { headers: CORS });
+      }
       case 'weekly_chest':
         return await sendRpc('pb_weekly_chest', { p_user: uid });
       case 'create_challenge': {
@@ -582,6 +683,11 @@ Deno.serve(async (req: Request) => {
         }, { headers: CORS });
       }
       case 'get_league': {
+        if (body.tier !== undefined && body.tier !== null &&
+            !(typeof body.tier === 'number' && Number.isInteger(body.tier) && body.tier >= 0 && body.tier <= 4)) {
+          return badRequest('bad league tier');
+        }
+        const hasTierParam = body.tier !== undefined && body.tier !== null;
         const { data: cohortId } = await db.rpc('pb_ensure_league', { p_uid: uid });
         const nowMs = Date.now();
         const lastRefresh = leaguePointsRefreshedAt.get(uid) || 0;
@@ -601,36 +707,97 @@ Deno.serve(async (req: Request) => {
           }
           await db.rpc('pb_refresh_league_points', { p_uid: uid });
         }
+        const nowD = new Date();
+        const utcDay = nowD.getUTCDay() || 7;
+        const monday = new Date(Date.UTC(nowD.getUTCFullYear(), nowD.getUTCMonth(), nowD.getUTCDate() - (utcDay - 1)));
+        const ws = monday.toISOString().slice(0, 10);
+        const nextMon = new Date(monday);
+        nextMon.setUTCDate(nextMon.getUTCDate() + 7);
+
         const { data: members } = await db.from('league_members').select('user_id, points, tier, updated_at')
           .eq('cohort_id', String(cohortId)).order('points', { ascending: false }).order('updated_at', { ascending: true }).limit(30);
-        const uids = (members || []).map((m) => m.user_id);
-        const pmap: Record<string, Record<string, unknown>> = {};
-        if (uids.length) {
-          const { data: ps } = await db.from('profiles').select('id, display_name, username, level').in('id', uids);
-          for (const p of ps || []) pmap[p.id] = p;
-        }
-        let tier = Number(members?.find((m) => m.user_id === uid)?.tier ?? -1);
-        if (tier < 0) {
+        const ownMembers = members || [];
+        const myCohortId = String(cohortId || '');
+        let ownMemberTier = Number(ownMembers.find((m) => m.user_id === uid)?.tier ?? -1);
+        if (ownMemberTier < 0) {
           const { data: myRow } = await db.from('league_members').select('tier')
             .eq('cohort_id', String(cohortId)).eq('user_id', uid).maybeSingle();
-          tier = myRow?.tier ?? 0;
+          ownMemberTier = Number(myRow?.tier ?? 0);
         }
-        const rows = (members || []).map((m, idx) => {
+        const myTier = Number.isFinite(ownMemberTier) ? ownMemberTier : 0;
+        const targetTier = hasTierParam ? body.tier : myTier;
+
+        const { data: tierRows } = await db.from('league_members').select('cohort_id')
+          .eq('week_start', ws).eq('tier', targetTier).limit(2000);
+        const countMap = new Map<string, number>();
+        for (const r of tierRows || []) {
+          const id = typeof r?.cohort_id === 'string' ? r.cohort_id : '';
+          if (id) countMap.set(id, (countMap.get(id) || 0) + 1);
+        }
+        const sortedCohortIds = Array.from(countMap.keys()).sort((a, b) => {
+          if (a === myCohortId && b !== myCohortId) return -1;
+          if (b === myCohortId && a !== myCohortId) return 1;
+          const dc = (countMap.get(b) || 0) - (countMap.get(a) || 0);
+          return dc !== 0 ? dc : (a < b ? -1 : a > b ? 1 : 0);
+        });
+        let cohorts = sortedCohortIds.slice(0, 30).map((id) => ({
+          cohortId: id, size: countMap.get(id) || 0, isMine: id === myCohortId,
+        }));
+        if (cohorts.length === 0 && targetTier === myTier && myCohortId) {
+          cohorts = [{ cohortId: myCohortId, size: ownMembers.length, isMine: true }];
+        }
+
+        const wantedCohort = typeof body.cohortId === 'string' ? body.cohortId : '';
+        let selectedCohortId = '';
+        if (wantedCohort && countMap.has(wantedCohort)) {
+          selectedCohortId = wantedCohort;
+        } else if (!hasTierParam || targetTier === myTier) {
+          selectedCohortId = myCohortId;
+        } else if (sortedCohortIds.length > 0) {
+          selectedCohortId = sortedCohortIds[0];
+        } else {
+          selectedCohortId = '';
+        }
+
+        let displayMembers: Array<Record<string, any>> = [];
+        if (selectedCohortId && selectedCohortId === myCohortId) {
+          displayMembers = ownMembers;
+        } else if (selectedCohortId) {
+          const { data: selMembers } = await db.from('league_members').select('user_id, points, tier, updated_at')
+            .eq('cohort_id', selectedCohortId).eq('week_start', ws).eq('tier', targetTier)
+            .order('points', { ascending: false }).order('updated_at', { ascending: true }).limit(30);
+          displayMembers = selMembers || [];
+        }
+
+        const uids = displayMembers.map((m) => m.user_id);
+        const pmap: Record<string, Record<string, unknown>> = {};
+        if (uids.length) {
+          const { data: ps } = await db.from('profiles').select('id, display_name, username, level, avatar_url, avatar_key, custom_avatar_url').in('id', uids);
+          for (const p of ps || []) pmap[p.id] = p;
+        }
+        const displayedTier = hasTierParam ? targetTier : ownMemberTier;
+        const rows = displayMembers.map((m, idx) => {
           const p = pmap[m.user_id] || {};
           return {
             userId: m.user_id, rank: idx + 1, points: m.points,
             name: p.display_name || p.username || 'Огурчик',
             level: p.level || 1, isMe: m.user_id === uid,
+            avatarKey: typeof p.avatar_key === 'string' ? p.avatar_key : null,
+            avatarUrl: typeof p.custom_avatar_url === 'string' && p.custom_avatar_url ? p.custom_avatar_url : (typeof p.avatar_url === 'string' ? p.avatar_url : null),
           };
         });
-        const now = new Date();
-        const nextMon = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-        nextMon.setUTCDate(nextMon.getUTCDate() + ((8 - (nextMon.getUTCDay() || 7)) % 7 || 7));
+        const size = hasTierParam
+          ? (selectedCohortId === myCohortId ? Math.max(ownMembers.length, rows.length) : (countMap.get(selectedCohortId) ?? rows.length))
+          : rows.length;
         const { data: lastRes } = await db.from('league_results').select('*').eq('user_id', uid).order('week_start', { ascending: false }).limit(1);
         return Response.json({
-          ok: true, cohortId, tier, rows,
-          size: rows.length, promotionSlots: 7, demotionSlots: rows.length >= 10 ? 4 : 0,
+          ok: true, cohortId: selectedCohortId, tier: displayedTier, rows,
+          size, promotionSlots: 7, demotionSlots: rows.length >= 10 ? 4 : 0,
           nextResetAt: nextMon.toISOString(), lastResult: lastRes && lastRes[0] || null,
+          myCohortId, myTier,
+          isMyCohort: Boolean(selectedCohortId) && selectedCohortId === myCohortId,
+          isOwnTier: displayedTier === myTier,
+          cohorts,
         }, { headers: CORS });
       }
       case 'mark_bot_check':

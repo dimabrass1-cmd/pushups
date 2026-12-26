@@ -30,8 +30,12 @@ export function isPresetAvatarSrc(src: unknown): boolean {
   return typeof src === 'string' && PRESET_SRCS.has(src);
 }
 
-export function resolveAvatarSrc(avatarKey: unknown, avatarUrl: unknown): string | null {
-  return presetAvatarPath(avatarKey) || sanitizePeerAvatarUrl(avatarUrl);
+export function resolveAvatarSrc(avatarKey: unknown, avatarUrl: unknown, customAvatarUrl?: unknown): string | null {
+  return presetAvatarPath(avatarKey) || sanitizePeerAvatarUrl(customAvatarUrl) || sanitizePeerAvatarUrl(avatarUrl);
+}
+
+export function resolveAvatarPhotoUrl(avatarUrl: unknown, customAvatarUrl?: unknown): string | null {
+  return sanitizePeerAvatarUrl(customAvatarUrl) || sanitizePeerAvatarUrl(avatarUrl);
 }
 
 const BOT_AVATAR_SRCS = new Set<string>(Object.values(BOT_PERSONAS).map((p) => p.avatarSrc));

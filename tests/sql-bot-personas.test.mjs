@@ -108,7 +108,7 @@ before(async () => {
   db = await PGlite.create();
   await db.exec('CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS;');
   assert.equal(allFiles[0], '202612150000_baseline_schema.sql');
-  assert.equal(allFiles.at(-1), MIGRATION_0013);
+  assert.equal(allFiles.at(-1), '202612240014_profile_customization.sql');
   await applyMigrations(db, allFiles);
 });
 

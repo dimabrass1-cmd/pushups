@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../lib/store';
 import { openTelegramLink, haptic } from '../lib/telegram';
 import { useI18n, LANGUAGES } from '../lib/i18n';
 import { AVATAR_PRESETS, presetAvatarPath, resolveAvatarSrc, sanitizePeerAvatarUrl } from '../lib/avatarUrl';
+import { fileToSquareAvatarDataUrl, MAX_AVATAR_SOURCE_BYTES } from '../lib/imageUpload';
 import { Mascot } from '../game/mascot';
 import {
   xpProgress, eloTier, EXERCISE_NAMES, ACHIEVEMENTS, getAchievementProgress,
@@ -80,13 +81,17 @@ function Toggle({ checked, disabled, onChange, label }: {
 export function ProfilePage({ go, search }: { go: (to: string) => void; search?: Record<string, string> }) {
   const { t: tr, lang, setLang, isRtl } = useI18n();
   const {
-    ready, profile, saveSettings, setAvatar, calibrate, pushToast, refresh, recentWorkouts,
+    ready, profile, saveSettings, setAvatar, setNickname, uploadAvatar, calibrate, pushToast, refresh, recentWorkouts,
     unlockedAchievements, weekActiveDays, achievementStats,
   } = useStore();
 
   const [tab, setTab] = useState<Tab>(() => tabFromSearch(search));
   const [showAvatarPicker, setShowAvatarPicker] = useState(false);
   const [avatarSaving, setAvatarSaving] = useState(false);
+  const [nickDraft, setNickDraft] = useState(() => profile?.displayName || '');
+  const [nickSaving, setNickSaving] = useState(false);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [basePush, setBasePush] = useState('8');
   const [baseSquat, setBaseSquat] = useState('10');
@@ -109,6 +114,10 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
       setBaseSitup(String(profile.baselines.situp ?? 10));
     }
   }, [profile?.baselines?.push, profile?.baselines?.squat, profile?.baselines?.situp]);
+
+  useEffect(() => {
+    setNickDraft(profile?.displayName || '');
+  }, [profile?.id, profile?.displayName]);
 
   if (!profile) {
     return (
@@ -242,12 +251,75 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
   const openAchCount = achRows.filter((r) => r.open).length;
 
   const shownWorkouts = recentWorkouts.slice(0, showAllWorkouts ? 8 : 5);
-  const currentAvatarSrc = profile ? resolveAvatarSrc(profile.avatarKey, profile.avatarUrl) : null;
+  const customAvatarSrc = sanitizePeerAvatarUrl(profile.customAvatarUrl);
+  const currentAvatarSrc = resolveAvatarSrc(profile.avatarKey, profile.avatarUrl, profile.customAvatarUrl);
   const tgAvatarSrc = sanitizePeerAvatarUrl(profile.avatarUrl);
   const fallbackLetter = (profile.displayName || tr('nav.profile')).slice(0, 1).toUpperCase();
 
+  const cleanNick = nickDraft.trim().replace(/\s+/gu, ' ');
+  const nickLen = [...cleanNick].length;
+  // eslint-disable-next-line no-control-regex
+  const nickValid = nickLen >= 1 && nickLen <= 24 && !/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF<>]/u.test(cleanNick);
+  const nickChanged = nickValid && cleanNick !== (profile.displayName || '');
+
+  const nickErrorText = (code?: string): string => {
+    if (code === 'bad nickname') return tr('profile.nickBad');
+    if (code === 'rate_limited') return tr('err.rate_limited');
+    if (code === 'network') return tr('common.networkError');
+    return tr('common.error');
+  };
+
+  const handleSaveNickname = async () => {
+    if (nickSaving || avatarSaving || avatarUploading) return;
+    if (!nickValid) {
+      pushToast(tr('profile.nickBad'), 'warn');
+      return;
+    }
+    setNickSaving(true);
+    haptic('light');
+    try {
+      const r = await setNickname(cleanNick);
+      if (r.ok) {
+        pushToast(tr('profile.nickSaved'), 'good');
+      } else {
+        pushToast(nickErrorText(r.error), 'warn');
+      }
+    } catch {
+      pushToast(tr('common.error'), 'warn');
+    } finally {
+      setNickSaving(false);
+    }
+  };
+
+  const handleAvatarFile = async (file: File | null) => {
+    if (!file || avatarSaving || avatarUploading) return;
+    if (typeof file.type !== 'string' || (file.type !== '' && !file.type.startsWith('image/')) || file.size <= 0 || file.size > MAX_AVATAR_SOURCE_BYTES) {
+      pushToast(tr('profile.avatarUploadError'), 'warn');
+      return;
+    }
+    setAvatarUploading(true);
+    haptic('light');
+    try {
+      const dataUrl = await fileToSquareAvatarDataUrl(file, 256, 0.85);
+      const r = await uploadAvatar(dataUrl);
+      if (r.ok) {
+        pushToast(tr('profile.avatarSaved'), 'good');
+        setShowAvatarPicker(false);
+      } else {
+        pushToast(
+          r.error === 'rate_limited' ? tr('err.rate_limited') : r.error === 'network' ? tr('common.networkError') : tr('profile.avatarUploadError'),
+          'warn',
+        );
+      }
+    } catch {
+      pushToast(tr('profile.avatarUploadError'), 'warn');
+    } finally {
+      setAvatarUploading(false);
+    }
+  };
+
   const handleSelectAvatar = async (key: string | null) => {
-    if (avatarSaving) return;
+    if (avatarSaving || avatarUploading) return;
     setAvatarSaving(true);
     haptic('light');
     const ok = await setAvatar(key);
@@ -289,7 +361,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
   return (
     <div className="page">
       <div className="row between mb12" style={{ padding: '0 2px' }}>
-        <div className="h1" style={{ fontSize: 21, wordBreak: 'break-word' }}>{profile.displayName || tr('nav.profile')}</div>
+        <div className="h1" dir="auto" style={{ fontSize: 21, wordBreak: 'break-word', overflowWrap: 'anywhere', minWidth: 0 }}>{profile.displayName || tr('nav.profile')}</div>
         {profile.username && <span className="muted small" dir="ltr">@{profile.username}</span>}
       </div>
 
@@ -316,7 +388,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
             )}
             <div style={{ minWidth: 0 }}>
               <div className="bold" style={{ fontSize: 15 }}>{tr('profile.avatarTitle')}</div>
-              <div className="muted small">{profile.displayName}</div>
+              <div className="muted small" dir="auto" style={{ overflowWrap: 'anywhere' }}>{profile.displayName}</div>
             </div>
           </div>
           <button
@@ -330,22 +402,103 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
           </button>
         </div>
 
+        <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+          <label htmlFor="profile-nickname-input" className="small bold" style={{ display: 'block', marginBottom: 6 }}>{tr('profile.nickTitle')}</label>
+          <div className="row" style={{ gap: 8, alignItems: 'stretch' }}>
+            <input
+              id="profile-nickname-input"
+              className="input"
+              type="text"
+              dir="auto"
+              value={nickDraft}
+              maxLength={48}
+              placeholder={tr('profile.nickPlaceholder')}
+              disabled={nickSaving}
+              onChange={(e) => setNickDraft(e.target.value)}
+              style={{ flex: 1, minWidth: 0 }}
+            />
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ flexShrink: 0, minHeight: 44 }}
+              disabled={nickSaving || avatarSaving || avatarUploading || !nickChanged}
+              onClick={() => { void handleSaveNickname(); }}
+            >
+              {tr('common.save')}
+            </button>
+          </div>
+          <div className="muted small" style={{ marginTop: 5, fontSize: 11.5 }}>{tr('profile.nickHint')}</div>
+          {cleanNick.length > 0 && !nickValid && (
+            <div style={{ color: '#f87171', fontSize: 11.5, marginTop: 4 }}>{tr('profile.nickBad')}</div>
+          )}
+        </div>
+
         {showAvatarPicker && (
           <div className="card mt12" style={{ padding: 14, background: 'rgba(8,13,24,.45)' }}>
             <div className="row between mb12" style={{ alignItems: 'center' }}>
               <div className="h2" style={{ fontSize: 16 }}>{tr('profile.avatarTitle')}</div>
-              {avatarSaving && <span className="muted small">…</span>}
+              {(avatarSaving || avatarUploading) && <span className="muted small">…</span>}
             </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={(e) => {
+                const f = e.target.files?.[0] || null;
+                e.target.value = '';
+                void handleAvatarFile(f);
+              }}
+              style={{ position: 'absolute', width: 1, height: 1, opacity: 0, overflow: 'hidden', pointerEvents: 'none' }}
+              aria-hidden="true"
+              tabIndex={-1}
+            />
+            <button
+              type="button"
+              className="btn btn-primary btn-block"
+              disabled={avatarSaving || avatarUploading}
+              onClick={() => { haptic('light'); fileInputRef.current?.click(); }}
+              style={{ marginBottom: 10, minHeight: 46 }}
+            >
+              <span aria-hidden="true" style={{ marginInlineEnd: 6 }}>🖼️</span>
+              {avatarUploading ? tr('profile.avatarUploading') : tr('profile.avatarUploadBtn')}
+            </button>
+
+            {customAvatarSrc && (
+              <button
+                type="button"
+                aria-current="true"
+                aria-pressed={!profile.avatarKey && Boolean(customAvatarSrc)}
+                disabled={avatarSaving || avatarUploading}
+                onClick={() => setShowAvatarPicker(false)}
+                style={{
+                  width: '100%', minHeight: 56, display: 'flex', alignItems: 'center', gap: 12,
+                  padding: '10px 12px', borderRadius: 16, cursor: 'pointer', textAlign: 'start',
+                  marginBottom: 8,
+                  background: 'rgba(74,222,128,0.08)',
+                  border: `2px solid ${!profile.avatarKey && customAvatarSrc ? '#4ade80' : 'rgba(255,255,255,0.14)'}`,
+                }}
+              >
+                <img
+                  src={customAvatarSrc}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  style={{ width: 40, height: 40, borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }}
+                />
+                <span className="bold" style={{ fontSize: 14, color: '#fff' }}>{tr('profile.avatarCustom')}</span>
+              </button>
+            )}
 
             <button
               type="button"
-              disabled={avatarSaving}
+              disabled={avatarSaving || avatarUploading}
+              aria-pressed={!profile.avatarKey && !customAvatarSrc}
               onClick={() => { void handleSelectAvatar(null); }}
               style={{
                 width: '100%', minHeight: 56, display: 'flex', alignItems: 'center', gap: 12,
                 padding: '10px 12px', borderRadius: 16, cursor: 'pointer', textAlign: 'start',
                 background: 'rgba(255,255,255,0.05)',
-                border: `2px solid ${!profile.avatarKey ? '#4ade80' : 'rgba(255,255,255,0.14)'}`,
+                border: `2px solid ${!profile.avatarKey && !customAvatarSrc ? '#4ade80' : 'rgba(255,255,255,0.14)'}`,
               }}
             >
               {tgAvatarSrc ? (
@@ -376,7 +529,7 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
                   <button
                     key={k}
                     type="button"
-                    disabled={avatarSaving}
+                    disabled={avatarSaving || avatarUploading}
                     aria-pressed={selected}
                     onClick={() => { void handleSelectAvatar(k); }}
                     style={{

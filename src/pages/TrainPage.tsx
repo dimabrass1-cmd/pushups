@@ -44,7 +44,7 @@ import type { DetectResult } from '../pose/drawPose';
 import { camErrorText, isModelLoadError, openCameraStream, stopMediaStream } from '../pose/cameraController';
 import { WorkoutResultModal } from '../components/train/WorkoutResultModal';
 import { DuelResultModal } from '../components/train/DuelResultModal';
-import { allowedAvatarImgSrc, resolveAvatarSrc, sanitizePeerAvatarUrl } from '../lib/avatarUrl';
+import { allowedAvatarImgSrc, resolveAvatarPhotoUrl, resolveAvatarSrc } from '../lib/avatarUrl';
 import { BOT_PERSONAS, isBotPersonaId } from '../lib/botPersonas';
 
 export function TrainPage({ search, go }: { search: Record<string, string>; go: (to: string) => void }) {
@@ -850,7 +850,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         r: myEloRef.current,
         pid: profileRef.current?.id || null,
         room: rk,
-        av: sanitizePeerAvatarUrl(profileRef.current?.avatarUrl) || null,
+        av: resolveAvatarPhotoUrl(profileRef.current?.avatarUrl, profileRef.current?.customAvatarUrl),
         avk: profileRef.current?.avatarKey || null,
       });
       sendPeer({ t: 'n', n: myRepsRef.current });
@@ -1052,7 +1052,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
         r: myEloRef.current,
         pid: profileRef.current?.id || null,
         room: sanitizeRoomKey('goypadal-' + roomCodeRef.current),
-        av: sanitizePeerAvatarUrl(profileRef.current?.avatarUrl) || null,
+        av: resolveAvatarPhotoUrl(profileRef.current?.avatarUrl, profileRef.current?.customAvatarUrl),
         avk: profileRef.current?.avatarKey || null,
       });
     };
@@ -3074,7 +3074,7 @@ export function TrainPage({ search, go }: { search: Record<string, string>; go: 
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 8 }}>
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 0, flex: 1 }}>
-                {renderHexAvatar(profile ? resolveAvatarSrc(profile.avatarKey, profile.avatarUrl) : null, '#4ade80', myName.trim().slice(0, 1).toUpperCase())}
+                {renderHexAvatar(profile ? resolveAvatarSrc(profile.avatarKey, profile.avatarUrl, profile.customAvatarUrl) : null, '#4ade80', myName.trim().slice(0, 1).toUpperCase())}
                 <div style={{ fontWeight: 700, fontSize: 12.5, color: '#ffffff', maxWidth: 105, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 4 }}>{myName}</div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 700, color: '#fbbf24', marginTop: 1 }}>
                   {renderShield('#fbbf24')}

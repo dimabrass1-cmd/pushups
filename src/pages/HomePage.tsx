@@ -42,6 +42,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
   const [confirmRecovery, setConfirmRecovery] = useState(false);
   const [showExPicker, setShowExPicker] = useState(false);
   const [freezeBanner, setFreezeBanner] = useState(false);
+  const [duelEx, setDuelEx] = useState<'push' | 'squat' | 'situp'>('push');
   const prevFreezes = useRef<number | null>(null);
   const trackedRef = useRef(false);
   const firstSayRef = useRef(false);
@@ -191,7 +192,8 @@ export function HomePage({ go }: { go: (to: string) => void }) {
   }
 
   const heroName = profile.displayName || tr('train.youLabel');
-  const safeAvatar = resolveAvatarSrc(profile.avatarKey, profile.avatarUrl);
+  const safeAvatar = resolveAvatarSrc(profile.avatarKey, profile.avatarUrl, profile.customAvatarUrl);
+  const duelElo = duelEx === 'push' ? (profile.eloPush ?? profile.elo ?? 1000) : duelEx === 'squat' ? (profile.eloSquat ?? profile.elo ?? 1000) : (profile.eloSitup ?? profile.elo ?? 1000);
   const weekDuels = Math.min(5, Math.max(0, Number(profile.weekDuels ?? 0)));
   const goalDays = Number(WEEK_CHEST_GOAL_DAYS) || 4;
   const maxFreezes = Number(MAX_FREEZES) || 2;
@@ -340,6 +342,21 @@ export function HomePage({ go }: { go: (to: string) => void }) {
             </div>
           </div>
 
+          <div className="seg" style={{ marginTop: 12 }}>
+            {(['push', 'squat', 'situp'] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                className={duelEx === key ? 'active' : ''}
+                style={{ fontSize: 12, padding: '9px 4px' }}
+                aria-pressed={duelEx === key}
+                onClick={() => { haptic('light'); setDuelEx(key); }}
+              >
+                {key === 'push' ? tr('common.exPush') : key === 'squat' ? tr('common.exSquat') : tr('common.exSitup')}
+              </button>
+            ))}
+          </div>
+
           <div
             style={{
               marginTop: 12, padding: '12px 14px', borderRadius: 18,
@@ -362,7 +379,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
                 </div>
               )}
               <div className="bold" style={{ marginTop: 6, fontSize: 12.5, color: '#fff' }}>{tr('train.youLabel')}</div>
-              <div className="muted" style={{ fontSize: 11 }}>ELO {profile.elo ?? 1000}</div>
+              <div className="muted" style={{ fontSize: 11 }}>ELO {duelElo}</div>
             </div>
 
             <div style={{ fontFamily: "'Rubik', sans-serif", fontWeight: 900, fontSize: 24, color: '#fbbf24' }}>VS</div>
@@ -370,9 +387,6 @@ export function HomePage({ go }: { go: (to: string) => void }) {
             <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
               <Mascot size={50} mood="hype" />
               <div className="bold" style={{ marginTop: 4, fontSize: 12.5, color: '#fff' }}>{tr('auto.duel.opponentCapital')}</div>
-              <div className="muted" style={{ marginTop: 2, fontSize: 10, lineHeight: 1.25, textAlign: 'center' }}>
-                {tr('daily.opponentSub')}
-              </div>
             </div>
           </div>
 
@@ -390,7 +404,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
             type="button"
             className="btn btn-gold btn-block mt12"
             style={{ fontSize: 18, padding: '14px 18px' }}
-            onClick={() => { haptic('medium'); go('/train?ex=push&mode=ranked&daily=1'); }}
+            onClick={() => { haptic('medium'); go(`/train?ex=${duelEx}&mode=ranked&daily=1`); }}
           >
             {tr('daily.ctaFight')}
           </button>
@@ -405,7 +419,7 @@ export function HomePage({ go }: { go: (to: string) => void }) {
           <div style={{ textAlign: 'center' }}>
             <button
               type="button"
-              onClick={() => { haptic('light'); go('/train?ex=push&mode=duel'); }}
+              onClick={() => { haptic('light'); go(`/train?ex=${duelEx}&mode=duel`); }}
               style={{ border: 0, background: 'transparent', color: '#7dd3fc', fontSize: 12, fontWeight: 700, padding: '8px 0 0', cursor: 'pointer' }}
             >
               {tr('daily.inviteFriend')}

@@ -5,6 +5,7 @@ import { useStore } from '../lib/store';
 import { useI18n } from '../lib/i18n';
 import type { LeagueData, LeagueRow } from '../lib/types';
 import { haptic } from '../lib/telegram';
+import { resolveAvatarSrc } from '../lib/avatarUrl';
 
 type ZoneKind = 'promo' | 'hold' | 'demo';
 type TranslateFn = (key: string, params?: Record<string, string | number>, defaultValue?: string) => string;
@@ -25,7 +26,7 @@ function formatRemaining(iso: string, now: number, tr: TranslateFn): string {
   return tr('auto.league.timeLeftFormat', { d, h, m }, '{d}д {h}ч {m}м');
 }
 
-export function LeaguePage({ go }: { go: (to: string) => void }) {
+export function LeaguePage(_props?: { go?: (to: string) => void }) {
   const { t: tr } = useI18n();
   const { profile, getLeague, pushToast } = useStore();
   const [data, setData] = useState<LeagueData | null>(null);
@@ -33,26 +34,61 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [viewTier, setViewTier] = useState<number | null>(null);
+  const viewRef = useRef<{ tier: number | null; cohort: string | null }>({ tier: null, cohort: null });
+  const lastAttemptRef = useRef<{ tier: number | null; cohort: string | null }>({ tier: null, cohort: null });
+  const reqSeqRef = useRef(0);
 
-  const loadLeague = useCallback(async (withSpinner: boolean, force = false) => {
+  const loadLeague = useCallback(async (
+    withSpinner: boolean,
+    force = false,
+    nextTier: number | null = null,
+    nextCohort: string | null = null,
+  ) => {
+    const seq = ++reqSeqRef.current;
+    lastAttemptRef.current = { tier: nextTier, cohort: nextCohort };
     if (withSpinner) setLoading(true);
     else setRefreshing(true);
     let r: LeagueData | null = null;
     try {
-      r = await getLeague(force ? { force: true } : undefined);
+      const opts = nextTier === null
+        ? (force ? { force: true } : undefined)
+        : { tier: nextTier, ...(nextCohort ? { cohortId: nextCohort } : {}), ...(force ? { force: true, refreshPoints: true } : {}) };
+      r = await getLeague(opts);
     } catch {
       r = null;
     } finally {
-      if (withSpinner) setLoading(false);
-      else setRefreshing(false);
+      if (seq === reqSeqRef.current) {
+        if (withSpinner) setLoading(false);
+        else setRefreshing(false);
+      }
     }
+    if (seq !== reqSeqRef.current) return;
     if (r) {
       dataRef.current = r;
+      viewRef.current = { tier: nextTier, cohort: r.cohortId || nextCohort || null };
+      setViewTier(nextTier);
       setData(r);
     } else if (dataRef.current) {
       pushToast(tr('common.networkError'), 'warn');
     }
   }, [getLeague, pushToast, tr]);
+
+  const selectTier = (nextTier: number | null) => {
+    if (nextTier === null) {
+      void loadLeague(true, false, null, null);
+      return;
+    }
+    const t = Math.min(LEAGUE_TIERS.length - 1, Math.max(0, Math.floor(nextTier)));
+    void loadLeague(true, false, t, null);
+  };
+
+  const selectGroup = (cohortId: string) => {
+    if (data?.cohortId === cohortId) return;
+    const baseTier = viewRef.current.tier ?? Number(data?.tier ?? profile?.leagueTier ?? 0);
+    const nextTier = Math.min(LEAGUE_TIERS.length - 1, Math.max(0, Math.floor(Number.isFinite(baseTier) ? baseTier : 0)));
+    void loadLeague(true, false, nextTier, cohortId);
+  };
 
   useEffect(() => {
     loadLeague(true);
@@ -82,7 +118,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
           <Mascot size={90} mood="sad" />
           <div className="h2 mt12">{tr('auto.league.errorTitle', undefined, 'Таблица не загрузилась')}</div>
           <div className="muted small mt8 mb16">{tr('auto.league.errorSub', undefined, 'Похоже, связь с сервером пропала на пару секунд')}</div>
-          <button type="button" className="btn btn-primary btn-block" onClick={() => { haptic('medium'); loadLeague(true, true); }}>
+          <button type="button" className="btn btn-primary btn-block" onClick={() => { haptic('medium'); void loadLeague(true, true, lastAttemptRef.current.tier, lastAttemptRef.current.cohort); }}>
             {tr('common.retry')}
           </button>
         </div>
@@ -90,8 +126,10 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
     );
   }
 
-  const tierRaw = Number(data.tier ?? profile?.leagueTier ?? 0);
+  const tierRaw = Number(viewTier ?? data.tier ?? profile?.leagueTier ?? 0);
   const tierIdx = Math.min(LEAGUE_TIERS.length - 1, Math.max(0, Math.floor(Number.isFinite(tierRaw) ? tierRaw : 0)));
+  const myTierRaw = Number(profile?.leagueTier ?? data.myTier ?? data.tier ?? 0);
+  const myTierIdx = Math.min(LEAGUE_TIERS.length - 1, Math.max(0, Math.floor(Number.isFinite(myTierRaw) ? myTierRaw : 0)));
   const tierInfo = LEAGUE_TIERS[tierIdx] || LEAGUE_TIERS[0];
   const nextTierInfo = LEAGUE_TIERS[Math.min(LEAGUE_TIERS.length - 1, tierIdx + 1)] || tierInfo;
   const promo = Number(data.promotionSlots ?? 7);
@@ -99,6 +137,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
   const size = Number(data.size || data.rows?.length || 0);
   const rows = data.rows || [];
   const hasMyRow = rows.some((r) => r.isMe || (profile && r.userId === profile.id));
+  const isOwnCohortView = data.isMyCohort !== false;
 
   const zoneOf = (rank: number): ZoneKind => {
     if (rank <= promo) return 'promo';
@@ -106,13 +145,15 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
     return 'hold';
   };
 
-  const myFallback: LeagueRow | null = !hasMyRow && profile ? {
+  const myFallback: LeagueRow | null = isOwnCohortView && !hasMyRow && profile ? {
     userId: profile.id,
     rank: rows.length + 1,
     points: 0,
     name: profile.displayName || tr('train.youLabel'),
     level: profile.level,
     isMe: true,
+    avatarKey: profile.avatarKey ?? null,
+    avatarUrl: profile.customAvatarUrl || profile.avatarUrl || null,
   } : null;
 
   const tierName = (name: string): string => {
@@ -142,6 +183,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
   const renderRow = (row: LeagueRow, key: string) => {
     const zone = zoneOf(row.rank);
     const meta = ZONE_META[zone];
+    const rowAvatar = resolveAvatarSrc(row.avatarKey, row.avatarUrl);
     const medalBg = row.rank === 1
       ? 'linear-gradient(135deg, #fde047, #d97706)'
       : row.rank === 2
@@ -182,14 +224,18 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
             display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}
         >
-          <Mascot size={50} />
+          {rowAvatar ? (
+            <img src={rowAvatar} alt="" referrerPolicy="no-referrer" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+          ) : (
+            <Mascot size={50} />
+          )}
         </div>
         <div className="col" style={{ flex: 1, minWidth: 0 }}>
-          <div className="row" style={{ alignItems: 'center', gap: 6 }}>
-            <span className="bold" style={{ fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 120 }}>
+          <div className="row" style={{ alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <span className="bold" style={{ fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: 1 }}>
               {row.name}
             </span>
-            {row.isMe && <span className="chip chip-gold" style={{ padding: '1px 7px', fontSize: 10 }}>{tr('train.youLabel')}</span>}
+            {row.isMe && <span className="chip chip-gold" style={{ padding: '1px 7px', fontSize: 10, flexShrink: 0 }}>{tr('train.youLabel')}</span>}
           </div>
           <span className="muted small" style={{ fontSize: 11 }}>{tr('topbar.level', { n: row.level })}</span>
         </div>
@@ -253,7 +299,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
         </div>
       </div>
 
-      {last && (
+      {last && isOwnCohortView && (
         <div className="card mt12" style={{ padding: '12px 14px', background: 'rgba(255,255,255,0.04)' }}>
           <div className="row" style={{ alignItems: 'center', gap: 12 }}>
             <Mascot size={64} mood={lastMood} />
@@ -271,49 +317,109 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
       )}
 
       <div className="card mt12">
-        <div className="row between mb8" style={{ alignItems: 'center' }}>
+        <div className="row between mb8" style={{ alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <div className="h2">{tr('auto.league.tableTitle', undefined, 'Таблица группы')}</div>
           <div className="row" style={{ gap: 8, alignItems: 'center' }}>
-            <span className="muted small" style={{ fontSize: 11 }}>{tr('auto.league.tierOfFive', { n: tierIdx + 1 }, 'Тир {n}/5')}</span>
             <button
               type="button"
               className="btn btn-outline btn-sm"
               disabled={refreshing}
-              onClick={() => { haptic('light'); void loadLeague(false, true); }}
+              onClick={() => { haptic('light'); void loadLeague(false, true, viewRef.current.tier, viewRef.current.cohort); }}
             >
               {refreshing ? tr('auto.league.refreshing', undefined, 'Обновляем…') : tr('common.refresh')}
             </button>
           </div>
         </div>
 
+        {!isOwnCohortView && (
+          <div
+            className="mb8"
+            style={{
+              marginTop: 8, background: 'rgba(56,189,248,0.12)', border: '1px solid rgba(56,189,248,0.3)',
+              borderRadius: 14, padding: '10px 12px',
+            }}
+          >
+            <div className="small" style={{ fontSize: 12, lineHeight: 1.4, color: '#bae6fd', textAlign: 'start' }}>
+              {tr('league.viewingOther', undefined, 'Ты смотришь другую лигу — это таблица чужой группы, а не твоей')}
+            </div>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              style={{ marginTop: 8 }}
+              onClick={() => { haptic('light'); selectTier(null); }}
+            >
+              {tr('league.myLeagueBtn', undefined, 'Моя лига')}
+            </button>
+          </div>
+        )}
+
         <div className="row between" style={{ gap: 6 }}>
           {LEAGUE_TIERS.map((t: any, i: number) => {
-            const active = i === tierIdx;
+            const active = i === (viewTier ?? tierIdx);
+            const selectedStripActive = active;
             return (
-              <div
+              <button
+                type="button"
                 key={t.name || i}
                 className="col center"
+                onClick={() => { haptic('light'); selectTier(i); }}
+                aria-pressed={selectedStripActive}
                 style={{
-                  flex: 1, padding: '8px 2px', borderRadius: 12,
+                  flex: 1, minWidth: 0, padding: '8px 2px', borderRadius: 12, cursor: 'pointer',
+                  fontFamily: 'inherit', color: 'inherit',
                   background: active ? `${t.color}26` : 'rgba(255,255,255,0.03)',
                   border: active ? `1.5px solid ${t.color}` : '1px solid rgba(255,255,255,0.07)',
-                  opacity: i > tierIdx + 1 ? 0.6 : 1,
+                  opacity: 1,
                 }}
               >
                 <span style={{ fontSize: active ? 24 : 20, lineHeight: 1.1 }}>{t.icon}</span>
-                <span style={{ fontSize: 10, marginTop: 4, color: active ? t.color : undefined, fontWeight: active ? 700 : 400 }}>
+                <span style={{ fontSize: 10, marginTop: 4, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: active ? t.color : undefined, fontWeight: active ? 700 : 400 }}>
                   {tierName(t.short || t.name)}
                 </span>
-              </div>
+                <span
+                  aria-hidden="true"
+                  style={{ width: 5, height: 5, borderRadius: '50%', marginTop: 3, background: i === myTierIdx ? '#facc15' : 'transparent' }}
+                />
+              </button>
             );
           })}
+        </div>
+        <div className="muted small mt8" style={{ fontSize: 11, lineHeight: 1.45 }}>
+          {tr('league.browseHint', undefined, 'Нажми на лигу, чтобы посмотреть её таблицу. Ты соревнуешься внутри своей группы, а в дуэлях можешь встретить любого активного игрока из любой лиги.')}
         </div>
         <div className="muted small mt8" style={{ fontSize: 11, lineHeight: 1.4 }}>
           {tr('common.leagueVsEloHint')}
         </div>
-        <div className="muted small mt8" style={{ fontSize: 11, lineHeight: 1.4 }}>
-          {tr('auto.league.promoDemoRule', { promo, demo }, 'Топ-{promo} выходят в следующую лигу · нижние {demo} при группе от 10 человек опускаются ниже')}
-        </div>
+        {isOwnCohortView && (
+          <div className="muted small mt8" style={{ fontSize: 11, lineHeight: 1.4 }}>
+            {tr('auto.league.promoDemoRule', { promo, demo }, 'Топ-{promo} выходят в следующую лигу · нижние {demo} при группе от 10 человек опускаются ниже')}
+          </div>
+        )}
+
+        {Array.isArray(data.cohorts) && data.cohorts.length > 1 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+            {data.cohorts.map((c, idx) => {
+              const groupActive = c.cohortId === data.cohortId;
+              return (
+                <button
+                  key={c.cohortId}
+                  type="button"
+                  aria-pressed={c.cohortId === data.cohortId}
+                  onClick={() => { haptic('light'); selectGroup(c.cohortId); }}
+                  style={{
+                    padding: '6px 10px', borderRadius: 999, fontSize: 12, fontWeight: 700,
+                    cursor: 'pointer', fontFamily: 'inherit',
+                    background: groupActive ? `${tierInfo.color}26` : 'rgba(255,255,255,0.04)',
+                    border: groupActive ? `1px solid ${tierInfo.color}` : '1px solid rgba(255,255,255,0.1)',
+                    color: groupActive ? tierInfo.color : '#cbd5e1',
+                  }}
+                >
+                  {tr('league.groupTab', { n: idx + 1 }, 'Группа {n}')}{c.isMine ? ` · ${tr('train.youLabel')}` : ''}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="col mt12" style={{ gap: 0 }}>
           {rows.length === 0 ? (
@@ -323,7 +429,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
           ) : (
             rows.map((row) => {
               const z = zoneOf(row.rank);
-              const header = z !== prevZone ? (
+              const header = isOwnCohortView && z !== prevZone ? (
                 <div
                   key={'zone-' + z}
                   className="row between"
@@ -344,7 +450,7 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
                   </span>
                 </div>
               ) : null;
-              prevZone = z;
+              if (isOwnCohortView) prevZone = z;
               return (
                 <div key={row.userId || row.rank}>
                   {header}
@@ -376,16 +482,9 @@ export function LeaguePage({ go }: { go: (to: string) => void }) {
             </div>
           ))}
         </div>
-        <p className="muted small mt12" style={{ lineHeight: 1.45, marginBottom: 14 }}>
+        <p className="muted small mt12" style={{ lineHeight: 1.45, marginBottom: 0 }}>
           {tr('auto.league.regularityNote', undefined, 'Очки считаются за регулярность и личный прогресс, а не за силовой рекорд — поэтому новичок с целью 5 отжиманий может обогнать опытного спортсмена, который пропускает тренировки.')}
         </p>
-        <button
-          type="button"
-          className="btn btn-primary btn-block"
-          onClick={() => { haptic('medium'); go('/train?ex=push&mode=daily'); }}
-        >
-          {tr('auto.league.goalCta', undefined, 'Принести очки лиге — выполнить цель дня')}
-        </button>
       </div>
     </div>
   );

@@ -96,6 +96,7 @@ export function sanitizeEventProps(props) {
 
 export const RELAY_MESSAGE_TYPES = ['hi', 'ready', 'start', 'bound', 'join_failed', 'n', 'final', 'surrender', 'emo'];
 export const RELAY_EMOJIS = ['🔥', '💪', '😂', '😈', '👏'];
+const AVATAR_PRESET_KEYS = new Set(['spark', 'flame', 'bolt', 'crown', 'shield', 'star', 'gem', 'wave', 'leaf', 'rocket', 'sun', 'moon']);
 
 const RELAY_ROOM_RE = /^[a-z0-9]{3,24}$/;
 const RELAY_ROOM_INFO_RE = /^[a-z0-9_-]{1,64}$/;
@@ -140,6 +141,7 @@ export function sanitizeRelayMessage(raw) {
     clean.pid = typeof raw.pid === 'string' ? raw.pid.slice(0, 64) : null;
     if (typeof raw.room === 'string' && RELAY_ROOM_INFO_RE.test(raw.room)) clean.room = raw.room;
     clean.av = typeof raw.av === 'string' && raw.av.startsWith('https://') && raw.av.length <= 300 ? raw.av : null;
+    clean.avk = AVATAR_PRESET_KEYS.has(raw.avk) ? raw.avk : null;
   }
 
   if (type === 'emo') {

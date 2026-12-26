@@ -4,6 +4,8 @@ export interface Profile {
   displayName: string;
   avatarUrl: string | null;
   avatarKey?: string | null;
+  customAvatarUrl?: string | null;
+  nickname?: string | null;
   telegramId: number | null;
   xp: number;
   level: number;
@@ -82,6 +84,8 @@ export interface LeagueRow {
   name: string;
   level: number;
   isMe: boolean;
+  avatarKey?: string | null;
+  avatarUrl?: string | null;
 }
 
 export interface LeagueData {
@@ -94,6 +98,11 @@ export interface LeagueData {
   demotionSlots: number;
   nextResetAt: string;
   lastResult: { rank: number; cohort_size: number; tier_before: number; tier_after: number; coins_awarded: number } | null;
+  myCohortId?: string | null;
+  myTier?: number;
+  isMyCohort?: boolean;
+  isOwnTier?: boolean;
+  cohorts?: Array<{ cohortId: string; size: number; isMine: boolean }>;
 }
 
 export interface WorkoutRec {

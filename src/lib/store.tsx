@@ -33,6 +33,8 @@ export interface StoreShape {
   calibrate: (push: number, squat: number, situp: number) => Promise<boolean>;
   saveSettings: (opts: { tz?: string; pushEnabled?: boolean; pushHour?: number }) => Promise<boolean>;
   setAvatar: (avatarKey: string | null) => Promise<boolean>;
+  setNickname: (nickname: string) => Promise<{ ok: boolean; error?: string }>;
+  uploadAvatar: (dataUrl: string) => Promise<{ ok: boolean; error?: string }>;
   claimChest: () => Promise<any | null>;
   duelTickets: number;
   startDuelSession: (args: { sessionId: string; ex: string; isBot?: boolean; botElo?: number }) => Promise<any>;
@@ -46,7 +48,7 @@ export interface StoreShape {
   reportDuel: (args: { room: string; ex: string; myScore: number; oppScore: number; oppPid?: string | null; submit?: boolean; sessionId?: string | null; settleTimeout?: boolean; matchId?: string | null; durationSec?: number; surrender?: boolean }) => Promise<any | null>;
   createChallenge: (workoutId: string) => Promise<ChallengeInfo | null>;
   getChallenge: (code: string) => Promise<ChallengeInfo | null>;
-  getLeague: (opts?: { force?: boolean }) => Promise<LeagueData | null>;
+  getLeague: (opts?: { force?: boolean; refreshPoints?: boolean; tier?: number | null; cohortId?: string | null }) => Promise<LeagueData | null>;
   duelHistory: (force?: boolean) => Promise<any[]>;
   refresh: () => Promise<void>;
   toasts: ToastMsg[];
@@ -133,8 +135,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   profileRef.current = profile;
   const challengesRef = useRef<ChallengeInfo[]>([]);
   challengesRef.current = challenges;
-  const leagueCacheRef = useRef<{ data: LeagueData; ts: number } | null>(null);
-  const leagueInflightRef = useRef<Promise<LeagueData | null> | null>(null);
+  const leagueCacheRef = useRef<Map<string, { data: LeagueData; ts: number }>>(new Map());
+  const leagueInflightRef = useRef<Map<string, Promise<LeagueData | null>>>(new Map());
   const duelHistInflightRef = useRef<Promise<any[]> | null>(null);
   const duelHistoryCacheRef = useRef<{ data: any[]; ts: number } | null>(null);
   const trackLastSentRef = useRef<Map<string, number>>(new Map());
@@ -600,24 +602,37 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     } catch { return null; }
   }, []);
 
-  const getLeague = useCallback(async (opts?: { force?: boolean }) => {
-    const cached = leagueCacheRef.current;
+  const getLeague = useCallback(async (opts?: { force?: boolean; refreshPoints?: boolean; tier?: number | null; cohortId?: string | null }) => {
+    const cacheKey = `${opts?.tier ?? 'mine'}:${opts?.cohortId || ''}`;
+    const cached = leagueCacheRef.current.get(cacheKey);
     if (!opts?.force && cached && Date.now() - cached.ts < LEAGUE_CACHE_TTL) return cached.data;
-    if (leagueInflightRef.current) return leagueInflightRef.current;
-    leagueInflightRef.current = (async () => {
+    const inflight = leagueInflightRef.current.get(cacheKey);
+    if (inflight) return inflight;
+    const promise = (async () => {
       try {
-        const r: any = opts?.force
-          ? await apiCall('get_league', { refreshPoints: true })
+        const payload: Record<string, unknown> = {};
+        if (opts?.force || opts?.refreshPoints) payload.refreshPoints = true;
+        if (typeof opts?.tier === 'number') payload.tier = opts.tier;
+        if (typeof opts?.cohortId === 'string' && opts.cohortId) payload.cohortId = opts.cohortId;
+        const r: any = Object.keys(payload).length > 0
+          ? await apiCall('get_league', payload)
           : await apiCall('get_league');
         if (!r?.ok) return null;
         const data: LeagueData = { ...r, tier: r.tier ?? profileRef.current?.leagueTier ?? 0 };
-        leagueCacheRef.current = { data, ts: Date.now() };
+        leagueCacheRef.current.set(cacheKey, { data, ts: Date.now() });
+        if (leagueCacheRef.current.size > 40) {
+          for (const k of leagueCacheRef.current.keys()) {
+            if (leagueCacheRef.current.size <= 40) break;
+            leagueCacheRef.current.delete(k);
+          }
+        }
         return data;
       } catch { return null; } finally {
-        leagueInflightRef.current = null;
+        leagueInflightRef.current.delete(cacheKey);
       }
     })();
-    return leagueInflightRef.current;
+    leagueInflightRef.current.set(cacheKey, promise);
+    return promise;
   }, []);
 
   const setAvatar = useCallback(async (avatarKey: string | null) => {
@@ -626,11 +641,42 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (r?.ok && r.profile) {
         applyProfile(r.profile);
         if (typeof r.profile.duelTickets === 'number') updateDuelTickets(r.profile.duelTickets);
+        leagueCacheRef.current.clear();
         return true;
       }
       return false;
     } catch {
       return false;
+    }
+  }, [applyProfile, updateDuelTickets]);
+
+  const setNickname = useCallback(async (nickname: string) => {
+    try {
+      const r: any = await apiCall('set_nickname', { nickname });
+      if (r?.ok && r.profile) {
+        applyProfile(r.profile);
+        if (typeof r.profile.duelTickets === 'number') updateDuelTickets(r.profile.duelTickets);
+        leagueCacheRef.current.clear();
+        return { ok: true };
+      }
+      return { ok: false, error: typeof r?.error === 'string' ? r.error : 'server_error' };
+    } catch {
+      return { ok: false, error: 'network' };
+    }
+  }, [applyProfile, updateDuelTickets]);
+
+  const uploadAvatar = useCallback(async (dataUrl: string) => {
+    try {
+      const r: any = await apiCall('upload_avatar', { dataUrl }, 45000);
+      if (r?.ok && r.profile) {
+        applyProfile(r.profile);
+        if (typeof r.profile.duelTickets === 'number') updateDuelTickets(r.profile.duelTickets);
+        leagueCacheRef.current.clear();
+        return { ok: true };
+      }
+      return { ok: false, error: typeof r?.error === 'string' ? r.error : 'server_error' };
+    } catch {
+      return { ok: false, error: 'network' };
     }
   }, [applyProfile, updateDuelTickets]);
 
@@ -658,7 +704,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     weekActiveDays, weekChestReady, weekChestClaimed, weekStart,
     recentWorkouts, challenges, incomingChallenge,
     clearIncomingChallenge: () => setIncomingChallenge(null),
-    claimQuest, buyFreeze, useRecovery, calibrate, saveSettings, setAvatar,
+    claimQuest, buyFreeze, useRecovery, calibrate, saveSettings, setAvatar, setNickname, uploadAvatar,
     claimChest, recordWorkout, reportDuel, createChallenge, getChallenge, getLeague, duelHistory,
     duelTickets: profile ? (profile.duelTickets ?? 3) : 3,
     startDuelSession, startDailyBotSession, createDuelMatch, joinDuelMatch, reportBotDuel, refundDuelTicket, getDuelTickets,
@@ -667,7 +713,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }), [
     ready, offline, error, profile, serverDate, yesterdayReps, achievementStats, quests, unlockedAchievements,
     weekActiveDays, weekChestReady, weekChestClaimed, weekStart, recentWorkouts, challenges, incomingChallenge,
-    claimQuest, buyFreeze, useRecovery, calibrate, saveSettings, setAvatar, claimChest,
+    claimQuest, buyFreeze, useRecovery, calibrate, saveSettings, setAvatar, setNickname, uploadAvatar, claimChest,
     recordWorkout, reportDuel, createChallenge, getChallenge, getLeague, duelHistory,
     startDuelSession, startDailyBotSession, createDuelMatch, joinDuelMatch, reportBotDuel, refundDuelTicket, getDuelTickets, refresh,
     toasts, pushToast, dismissToast, celebration, mascotLine, mascotMood, mascotSay, track,

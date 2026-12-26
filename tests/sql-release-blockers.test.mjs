@@ -152,7 +152,7 @@ before(async () => {
   await db.exec('CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS;');
   const dir = path.resolve('supabase/migrations');
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
-  assert.equal(files.at(-1), '202612240013_bot_personas.sql');
+  assert.equal(files.at(-1), '202612240014_profile_customization.sql');
   for (const file of files) {
     await db.exec(fs.readFileSync(path.join(dir, file), 'utf8'));
   }
