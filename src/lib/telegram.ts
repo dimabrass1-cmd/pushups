@@ -285,6 +285,53 @@ export function onTelegramEvent(event: string, cb: () => void): () => void {
   } catch { return () => {}; }
 }
 
+export function getPlatform(): string {
+  try {
+    const plat = String(getTg()?.platform || '').trim().toLowerCase();
+    if (plat && /^[a-z0-9_-]{1,24}$/.test(plat)) return plat;
+  } catch {}
+  try {
+    const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+    const touchPoints = typeof navigator !== 'undefined' ? Number(navigator?.maxTouchPoints || 0) : 0;
+    if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && touchPoints > 1)) return 'ios';
+    if (/Android/i.test(ua)) return 'android';
+    return 'desktop';
+  } catch { return 'desktop'; }
+}
+
+export function canAddToHomeScreen(): boolean {
+  try {
+    const tg = getTg();
+    if (typeof tg?.addToHomeScreen !== 'function') return false;
+    if (typeof tg.isVersionAtLeast === 'function' && !tg.isVersionAtLeast('8.0')) return false;
+    return true;
+  } catch { return false; }
+}
+
+export function addToHomeScreen(): boolean {
+  try {
+    if (!canAddToHomeScreen()) return false;
+    getTg()!.addToHomeScreen();
+    return true;
+  } catch { return false; }
+}
+
+export function checkHomeScreenStatus(cb: (status: string) => void): void {
+  try {
+    const tg = getTg();
+    if (typeof tg?.checkHomeScreenStatus !== 'function') return;
+    tg.checkHomeScreenStatus((st: unknown) => {
+      try { cb(typeof st === 'string' && st ? st : 'unknown'); } catch {}
+    });
+  } catch {}
+}
+
+export function onHomeScreenAdded(cb: () => void): () => void {
+  try {
+    return onTelegramEvent('homeScreenAdded', cb);
+  } catch { return () => {}; }
+}
+
 export function shareUrl(url: string, text: string) {
   const tg = getTg();
   const full = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}`;

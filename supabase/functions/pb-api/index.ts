@@ -1,6 +1,7 @@
 import { admin, APP_URL, CORS, getSecret, sendTg, validTz, verifyInitData } from '../_shared/common.ts';
 import { challengeNotification, parsePushLocale } from '../_shared/pushMessages.ts';
 import { buildInvoiceCopy } from './invoiceCopy.ts';
+import { maybeSendHomeGuide } from './homeGuide.ts';
 import {
   createEventRateLimiter,
   isValidEventName,
@@ -253,7 +254,7 @@ Deno.serve(async (req: Request) => {
         const yesterdayReps = (yesterdayQ.data || [])
           .filter((w) => mainEx === 'any' || w.exercise === mainEx)
           .reduce((sum, w) => sum + (Number(w.reps) || 0), 0);
-        return Response.json({
+        const response = Response.json({
           ok: true,
           serverDate: today,
           profile,
@@ -272,6 +273,16 @@ Deno.serve(async (req: Request) => {
           },
           challenges,
         }, { headers: CORS });
+        try {
+          await maybeSendHomeGuide(db, {
+            uid,
+            tgId: typeof profile?.telegramId === 'number' ? profile.telegramId : null,
+            lang: body.lang,
+            platform: typeof body.platform === 'string' && /^[a-z0-9_-]{1,24}$/i.test(body.platform) ? body.platform.toLowerCase() : undefined,
+            appUrl: APP_URL,
+          });
+        } catch {}
+        return response;
       }
 
       case 'record_workout': {

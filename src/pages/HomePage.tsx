@@ -9,6 +9,7 @@ import {
 import { pickLine } from '../game/mascotLines.mjs';
 import { useI18n } from '../lib/i18n';
 import { resolveAvatarSrc } from '../lib/avatarUrl';
+import { InstallAppCard } from '../components/InstallAppCard';
 
 const EX_NAMES = EXERCISE_NAMES as unknown as Record<string, string>;
 
@@ -607,6 +608,8 @@ export function HomePage({ go }: { go: (to: string) => void }) {
           )}
         </div>
       </div>
+
+      <InstallAppCard />
 
       {/* Серия и восстановление */}
       <details className="card home-details mt12">

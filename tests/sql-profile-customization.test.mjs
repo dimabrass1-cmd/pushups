@@ -57,7 +57,7 @@ async function functionHashes(client) {
 }
 
 before(async () => {
-  assert.equal(allFiles.at(-1), MIGRATION_0014);
+  assert.equal(allFiles.at(-1), '202612240015_home_screen_guide.sql');
   db = await createMigratedDb(allFiles);
 });
 
@@ -258,7 +258,7 @@ test('ACLs: only service_role can execute new/replaced RPCs; signatures unchange
 });
 
 test('rollback restores exact pre-0014 functions, drops columns/functions, is idempotent, and keeps ACLs', async () => {
-  const preDb = await createMigratedDb(allFiles.slice(0, -1));
+  const preDb = await createMigratedDb(allFiles.slice(0, allFiles.indexOf(MIGRATION_0014)));
   const rbDb = await createMigratedDb(allFiles);
   const rollbackSql = fs.readFileSync(ROLLBACK_0014, 'utf8');
 

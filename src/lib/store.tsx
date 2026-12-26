@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiCall } from './api';
-import { getStartParam, haptic, isTelegram } from './telegram';
+import { getPlatform, getStartParam, haptic, isTelegram } from './telegram';
 import { pickLine } from '../game/mascotLines.mjs';
 import { getLang, translate } from './i18n';
 import type {
@@ -224,7 +224,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      const r: any = await apiCall('bootstrap');
+      const r: any = await apiCall('bootstrap', { platform: getPlatform() });
       if (!r?.ok || !r.profile) {
         setOffline(true);
         setError(r?.error || 'network');

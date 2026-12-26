@@ -9,6 +9,7 @@ import {
   xpProgress, eloTier, EXERCISE_NAMES, ACHIEVEMENTS, getAchievementProgress,
 } from '../game/config.mjs';
 import type { Profile } from '../lib/types';
+import { InstallAppCard } from '../components/InstallAppCard';
 
 type Tab = 'character' | 'progress' | 'settings';
 
@@ -812,6 +813,8 @@ export function ProfilePage({ go, search }: { go: (to: string) => void; search?:
               <div className="small bold mt12" style={{ color: '#4ade80' }}>{tr('auto.profile.botConnected', undefined, '✅ Бот подключён и присылает уведомления')}</div>
             )}
           </div>
+
+          <InstallAppCard />
 
           <div className="card mt12">
             <div className="row between">

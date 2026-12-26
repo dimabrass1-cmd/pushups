@@ -148,6 +148,7 @@ export { __harness } from 'react';
 export { HomePage } from './src/pages/HomePage.tsx';
 export { LeaguePage } from './src/pages/LeaguePage.tsx';
 export { ProfilePage } from './src/pages/ProfilePage.tsx';
+export { InstallAppCard } from './src/components/InstallAppCard.tsx';
 `;
 
 const STORE_STUB = `export const useStore = () => globalThis.__pbUiMocks.store;`;
@@ -178,6 +179,16 @@ export const openTelegramLink = () => {};
 export const openInvoice = async () => {};
 export const shareUrl = async () => {};
 export const copyText = async () => true;
+export const canAddToHomeScreen = () => globalThis.__pbUiMocks.canAddToHomeScreen?.() ?? false;
+export const addToHomeScreen = () => globalThis.__pbUiMocks.addToHomeScreen?.() ?? false;
+export const checkHomeScreenStatus = (cb) => { globalThis.__pbUiMocks.checkHomeScreenStatus ? globalThis.__pbUiMocks.checkHomeScreenStatus(cb) : cb('missed'); };
+export const onHomeScreenAdded = (cb) => {
+  globalThis.__pbUiMocks.homeAddedCbs = globalThis.__pbUiMocks.homeAddedCbs || [];
+  globalThis.__pbUiMocks.homeAddedCbs.push(cb);
+  return () => {
+    globalThis.__pbUiMocks.unsubCount = (globalThis.__pbUiMocks.unsubCount || 0) + 1;
+  };
+};
 `;
 const MASCOT_STUB = `export const Mascot = () => null;`;
 const IMAGE_UPLOAD_STUB = `
@@ -634,6 +645,62 @@ test('ProfilePage edits nickname with validation and manages custom photo, Teleg
   flameBtn.props.onClick();
   await inst.settle(6);
   assert.deepEqual(avatarCalls, ['flame']);
+});
+
+test('InstallAppCard explains all OS paths and triggers native Telegram addToHomeScreen prompt', async (t) => {
+  setupDom();
+  const toasts = [];
+  let addCalls = 0;
+  globalThis.__pbUiMocks = {
+    t: tr,
+    store: { pushToast: (msg, tone) => toasts.push({ msg, tone }) },
+    haptic: () => {},
+    canAddToHomeScreen: () => true,
+    addToHomeScreen: () => { addCalls += 1; return true; },
+    checkHomeScreenStatus: (cb) => cb('missed'),
+  };
+
+  const inst = M.__harness.create(M.InstallAppCard, {});
+  t.after(() => inst.unmount());
+  await inst.settle(4);
+
+  const txt = textOf(inst.tree);
+  assert.ok(txt.includes(ru['home.installTitle']));
+  assert.ok(txt.includes(ru['home.installSub']));
+  assert.ok(txt.includes(ru['home.installTelegramStep']));
+  assert.ok(txt.includes(ru['home.installIosStep']));
+  assert.ok(txt.includes(ru['home.installAndroidStep']));
+  assert.ok(txt.includes(ru['home.installDesktopNote']));
+
+  const btn = allNodes(inst.tree, (n) => n.type === 'button' && textOf(n) === ru['home.installBtn'])[0];
+  assert.ok(btn, 'native addToHomeScreen button shown when supported');
+  btn.props.onClick();
+  assert.equal(addCalls, 1);
+
+  const addedHandlers = globalThis.__pbUiMocks.homeAddedCbs || [];
+  assert.equal(addedHandlers.length, 1);
+  addedHandlers[0]();
+  inst.render();
+  assert.ok(textOf(inst.tree).includes(ru['home.installAdded']), 'status switches to added after homeScreenAdded event');
+  assert.equal(allNodes(inst.tree, (n) => n.type === 'button' && textOf(n) === ru['home.installBtn']).length, 0);
+  assert.ok(toasts.some((x) => x.msg === ru['home.installAddedToast'] && x.tone === 'good'));
 
   inst.unmount();
+  assert.equal(globalThis.__pbUiMocks.unsubCount, 1, 'unsubscribed homeScreenAdded listener on unmount');
+});
+
+test('InstallAppCard hides native button when Telegram reports home screen unsupported', async (t) => {
+  setupDom();
+  globalThis.__pbUiMocks = {
+    t: tr,
+    store: { pushToast: () => {} },
+    haptic: () => {},
+    canAddToHomeScreen: () => true,
+    checkHomeScreenStatus: (cb) => cb('unsupported'),
+  };
+  const inst = M.__harness.create(M.InstallAppCard, {});
+  t.after(() => inst.unmount());
+  await inst.settle(4);
+  assert.equal(allNodes(inst.tree, (n) => n.type === 'button').length, 0, 'no native button on unsupported status');
+  assert.ok(textOf(inst.tree).includes(ru['home.installTelegramStep']), 'manual menu steps still visible');
 });
